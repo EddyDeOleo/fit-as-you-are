@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import { Fraunces, Atkinson_Hyperlegible } from "next/font/google";
+import { AccessProvider } from "@/components/AccessProvider";
+import Footer from "@/components/Footer";
+import Header from "@/components/Header";
 import "./globals.css";
 
 const fraunces = Fraunces({
@@ -26,14 +29,20 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en" className={`${fraunces.variable} ${atkinson.variable}`}>
-      <body>
+      <body className="flex min-h-screen flex-col">
         <a
-          href="#studio"
+          href="#main-content"
           className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:bg-accent focus:px-5 focus:py-3 focus:font-bold focus:text-paper"
         >
-          Skip to the try-on studio
+          Skip to main content
         </a>
-        {children}
+        <AccessProvider>
+          <Header />
+          <div id="top" className="flex flex-1 flex-col bg-paper text-ink">
+            {children}
+            <Footer />
+          </div>
+        </AccessProvider>
       </body>
     </html>
   );

@@ -2,16 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import AudioStylist from "./AudioStylist";
+import { useAccess } from "./AccessProvider";
 import BeforeAfter from "./BeforeAfter";
 import ConsentNotice from "./ConsentNotice";
-import Header from "./Header";
-import Logo from "./Logo";
 import PersonPicker from "./PersonPicker";
-import ProductCatalog from "./ProductCatalog";
 import RetailerGarment from "./RetailerGarment";
 import SelectedGarment from "./SelectedGarment";
 import { DEMO_MODELS, GARMENTS, garmentSpeechScript } from "@/lib/catalog";
-import type { Category } from "@/lib/catalog";
 import { clearStoredConsent, hasStoredConsent, storeConsent } from "@/lib/consent";
 import { shrinkImage } from "@/lib/image";
 import type { Mode, PersonSource } from "@/lib/mode";
@@ -29,8 +26,14 @@ function newRequestId(): string {
   return `faya-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 }
 
-export default function Studio() {
-  const [mode, setMode] = useState<Mode>("consumer");
+type StudioProps = {
+  fixedMode: Mode;
+  /** Preselect a catalog garment (e.g. from /try-on?garment=<id>). */
+  initialGarmentId?: string;
+};
+
+export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
+  const mode = fixedMode;
 
   const [consentOpen, setConsentOpen] = useState(false);
   const [consentVersion, setConsentVersion] = useState(0);
@@ -46,27 +49,32 @@ export default function Studio() {
     () => false,
   );
 
-  const [unlocked, setUnlocked] = useState(false);
+  const { unlocked } = useAccess();
 
   const [personSource, setPersonSource] = useState<PersonSource>("demo");
   const [demoId, setDemoId] = useState(DEMO_MODELS[0].id);
   const [personFile, setPersonFile] = useState<File | null>(null);
   const [personPreview, setPersonPreview] = useState<string | null>(null);
 
-  const [garmentId, setGarmentId] = useState(GARMENTS[0].id);
-  const [category, setCategory] = useState<Category>("All");
+  const initialGarment =
+    GARMENTS.find((g) => g.id === initialGarmentId) ?? GARMENTS[0];
+  const [garmentId, setGarmentId] = useState(initialGarment.id);
   const [retailerFile, setRetailerFile] = useState<File | null>(null);
   const [retailerTitle, setRetailerTitle] = useState("");
   const [retailerPreview, setRetailerPreview] = useState<string | null>(null);
 
   const [phase, setPhase] = useState<Phase>("idle");
-  const [announcement, setAnnouncement] = useState(
-    "Preview loaded: the demo model wearing the Rust Linen Shirt, generated with AI. Drag the comparison slider, or press Listen for the full description.",
+  const [announcement, setAnnouncement] = useState(() =>
+    initialGarment.id === GARMENTS[0].id
+      ? "Preview loaded: the demo model wearing the Rust Linen Shirt, generated with AI. Drag the comparison slider, or press Listen for the full description."
+      : `${initialGarment.name} is loaded in the studio. Choose your person, then press See it on me.`,
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   // Preloaded default result (real Clothsy try-on of the demo model) so judges
   // can compare and listen immediately, before any access code or credits.
-  const [resultUrl, setResultUrl] = useState<string | null>("/demo/hero-after.jpg");
+  const [resultUrl, setResultUrl] = useState<string | null>(
+    initialGarment.id === GARMENTS[0].id ? "/demo/hero-after.jpg" : null,
+  );
 
   const requestIdRef = useRef<string | null>(null);
   const attemptRef = useRef(0);
@@ -79,45 +87,7 @@ export default function Studio() {
     () => DEMO_MODELS.find((m) => m.id === demoId) ?? DEMO_MODELS[0],
     [demoId],
   );
-  const filteredGarments = useMemo(
-    () => GARMENTS.filter((g) => category === "All" || g.tags.includes(category)),
-    [category],
-  );
-
-  function handleCategoryChange(next: Category) {
-    setCategory(next);
-    document.getElementById("collection")?.scrollIntoView({ block: "start" });
-  }
-
-  function handleTryGarment(id: string) {
-    const garment = GARMENTS.find((g) => g.id === id);
-    setGarmentId(id);
-    resetAttempt();
-    if (garment) {
-      setAnnouncement(
-        `${garment.name} is loaded in the studio. Choose your person, then press See it on me.`,
-      );
-    }
-    requestAnimationFrame(() => {
-      document.getElementById("preview-heading")?.focus({ preventScroll: true });
-      document.getElementById("studio")?.scrollIntoView({ block: "start" });
-    });
-  }
-
-  function handlePairing(id: string) {
-    const garment = GARMENTS.find((g) => g.id === id);
-    setGarmentId(id);
-    resetAttempt();
-    if (garment) {
-      setAnnouncement(
-        `${garment.name} selected as a style pairing. Press Listen for its description, or choose a garment to try it on.`,
-      );
-    }
-    requestAnimationFrame(() => {
-      document.getElementById("preview-heading")?.focus({ preventScroll: true });
-      document.getElementById("studio")?.scrollIntoView({ block: "start" });
-    });
-  }
+  // Catalog browsing lives on /collection; this studio receives its garment via props.
 
   const beforeSrc =
     mode === "consumer" && personSource === "upload" && personPreview
@@ -138,19 +108,7 @@ export default function Studio() {
 
   // Consent is read via useSyncExternalStore above (no mount effect needed).
 
-  // Access gate: probe the httpOnly cookie set by /api/access.
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/access")
-      .then((res) => res.json())
-      .then((data: { unlocked?: boolean }) => {
-        if (!cancelled && data.unlocked) setUnlocked(true);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  // Access unlock state comes from AccessProvider (probes /api/access on mount).
 
   // Object-URL previews are created in the change handlers below and
   // revoked when replaced or on unmount.
@@ -211,9 +169,6 @@ export default function Studio() {
   function prerequisiteProblem(consentOk: boolean = consentGiven): string | null {
     if (!consentOk) return "We'll ask for adult consent before your first live try-on — just once.";
     if (!unlocked) return "Enter the access code from the header to use live try-on. Browsing works without it.";
-    if (mode === "consumer" && selectedGarment.kind === "footwear") {
-      return "Footwear is a style pairing, not a try-on garment. Choose a garment from the collection to preview it.";
-    }
     if (mode === "consumer" && personSource === "upload" && !personFile) {
       return "Choose your photo, or switch back to a demo model.";
     }
@@ -341,96 +296,8 @@ export default function Studio() {
       : `Generated with AI: you wearing the ${selectedGarment.name} in ${selectedGarment.colourName}`;
 
   return (
-    <div id="top" className="min-h-screen bg-paper text-ink">
-      <Header
-        mode={mode}
-        onModeChange={(next) => {
-          setMode(next);
-          resetAttempt();
-        }}
-        unlocked={unlocked}
-        onUnlocked={() => {
-          setUnlocked(true);
-          setAnnouncement("Access code accepted. Live try-on is ready when you are.");
-        }}
-        category={category}
-        onCategoryChange={handleCategoryChange}
-        showCategories={mode === "consumer"}
-      />
-
-      <main className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <section aria-labelledby="page-heading" className="pb-12 pt-8 sm:pt-10">
-          <div className="grid items-center gap-10 lg:grid-cols-2">
-            <div>
-              <h1
-                id="page-heading"
-                className="font-display text-5xl font-medium leading-[1.05] tracking-tight sm:text-6xl"
-              >
-                See it on you, <span className="text-accent-deep">as you are</span>
-              </h1>
-              <p className="mt-4 max-w-[36rem] text-xl leading-relaxed text-muted">
-                Adaptive clothing shown on real, seated posture — with every colour,
-                pairing, and fit described out loud for blind and low-vision shoppers.
-              </p>
-              <ul className="mt-5 flex flex-wrap gap-x-6 gap-y-2 font-bold">
-                {["Seated fit in plain words", "Audio described, with text", "Keyboard first"].map(
-                  (item) => (
-                    <li key={item} className="flex items-center gap-2">
-                      <span aria-hidden="true" className="h-2 w-2 rounded-full bg-accent" />
-                      {item}
-                    </li>
-                  ),
-                )}
-              </ul>
-              <div className="mt-6 flex flex-wrap items-center gap-5">
-                <a
-                  href={mode === "consumer" ? "#collection" : "#studio"}
-                  className="rounded-lg bg-accent px-6 py-3.5 text-lg font-bold text-white shadow-sm transition-colors duration-150 hover:bg-accent-deep"
-                >
-                  {mode === "consumer" ? "Shop the collection" : "Open the try-on studio"}
-                </a>
-                <a
-                  href="#how-it-works"
-                  className="font-bold underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline"
-                >
-                  How it works
-                </a>
-              </div>
-            </div>
-
-            <div className="relative mx-auto w-full max-w-[22rem] lg:max-w-[24rem]">
-              <BeforeAfter
-                autoPlay
-                showHint={false}
-                showBadge={false}
-                beforeSrc={DEMO_MODELS[0].imageSrc}
-                beforeAlt="Demo model in a manual wheelchair wearing a grey t-shirt and navy sweatpants"
-                afterSrc="/demo/hero-after.jpg"
-                afterAlt="AI-generated preview of the same demo model wearing the Rust Linen Shirt"
-              />
-              {/* Locked showcase thumbnail: always the Rust Linen Shirt in hero-after.jpg,
-                  intentionally independent of the catalog/studio selection below. */}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="/garments/rust-linen-shirt.jpg"
-                alt=""
-                aria-hidden="true"
-                className="pointer-events-none absolute -bottom-6 left-6 aspect-[3/4] w-28 rounded-xl border-4 border-paper bg-stone object-cover shadow-md sm:w-36"
-              />
-            </div>
-          </div>
-        </section>
-
-        {mode === "consumer" && (
-          <ProductCatalog
-            garments={filteredGarments}
-            totalCount={GARMENTS.length}
-            category={category}
-            selectedId={garmentId}
-            onTry={handleTryGarment}
-            onPairing={handlePairing}
-          />
-        )}
+    <>
+      {/* Editorial hero and catalog now live on / and /collection. */}
 
         <section id="studio" aria-labelledby="studio-heading" className="scroll-mt-44 pb-10">
           <h2 id="studio-heading" className="sr-only">
@@ -470,7 +337,7 @@ export default function Studio() {
               ) : (
                 <SelectedGarment
                   garment={selectedGarment}
-                  garments={filteredGarments.filter((g) => g.kind === "garment")}
+                  garments={GARMENTS}
                   onChange={(id) => {
                     setGarmentId(id);
                     resetAttempt();
@@ -512,9 +379,7 @@ export default function Studio() {
                     <span className="absolute bottom-3 left-3 rounded-md bg-paper/95 px-3 py-1.5 font-bold shadow-sm">
                       {working ? "Making your preview" : "Your preview will appear here"}
                     </span>
-                    <span className="absolute bottom-3 right-3 rounded-md bg-accent px-3 py-1.5 text-sm font-bold text-white">
-                      Generated with AI
-                    </span>
+                    {/* AI labelling lives in the footer and the caption below the studio */}
                   </div>
                 )}
               </div>
@@ -546,66 +411,27 @@ export default function Studio() {
               garmentName={mode === "retailer" ? "garment preview" : selectedGarment.name}
             />
           </div>
-        </section>
 
-        <section id="how-it-works" aria-labelledby="how-heading" className="scroll-mt-44 border-t border-soft py-10">
-          <h2 id="how-heading" className="max-w-2xl font-display text-4xl font-medium leading-tight">
-            From photo to preview, in your own posture
-          </h2>
-          <ol className="mt-8 border-t border-soft">
-            {[
-              {
-                title: "Start seated, as you are",
-                text: "Use a demo model or your own front-facing photo. Seated, with a prosthetic, with limited mobility — your real posture is the starting point, never a problem to correct.",
-              },
-              {
-                title: "Choose by description",
-                text: "Garments state colour, fabric, occasion, and seated fit in plain words you can tab through, hear, or read at large sizes — no tiny product tags.",
-              },
-              {
-                title: "Compare, then listen",
-                text: "Slide between before and after with mouse, touch, or arrow keys. Press Listen and the Audio Stylist describes the colour, pairing, occasion, and fit out loud.",
-              },
-            ].map((step, i) => (
-              <li key={step.title} className="grid gap-1 border-b border-soft py-5 sm:grid-cols-[3.5rem_1fr_1.6fr] sm:gap-6">
-                <span aria-hidden="true" className="font-display text-3xl font-medium leading-none">
-                  {i + 1}
-                </span>
-                <h3 className="text-xl font-bold">{step.title}</h3>
-                <p className="text-muted">{step.text}</p>
-              </li>
-            ))}
-          </ol>
-        </section>
-      </main>
-
-      <footer className="on-dark mt-4 bg-ink py-10 text-paper">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-start gap-x-10 gap-y-6 px-4 sm:px-6 lg:px-8">
-          <div>
-            <Logo tone="dark" />
-            <p className="mt-3 max-w-md">
-              Every try-on result is labelled “Generated with AI”. Photos are processed
-              by Clothsy AI only after adult consent, which you give once on this device.
-            </p>
-          </div>
+          <p className="mt-4 text-sm text-muted">
+            Preview images in this studio are generated with AI. Consent is asked once,
+            on this device, before your first live try-on.
+          </p>
           {consentGiven && (
             <button
               type="button"
               onClick={handleResetConsent}
-              className="rounded-lg border border-paper/50 px-4 py-2.5 font-bold transition-colors duration-150 hover:bg-paper hover:text-ink"
+              className="mt-2 font-bold underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline"
             >
               Reset my consent choices
             </button>
           )}
-          <p className="ml-auto font-bold">HackTheFashion Global’26 · Fashion for Everyone</p>
-        </div>
-      </footer>
+        </section>
 
       <ConsentNotice
         open={consentOpen}
         onAgree={handleConsentAgree}
         onClose={() => setConsentOpen(false)}
       />
-    </div>
+    </>
   );
 }

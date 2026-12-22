@@ -40,12 +40,6 @@ export default function SelectedGarment({ garment, garments, onChange }: Selecte
             ))}
           </ul>
           <p className="mt-1.5 text-sm leading-snug">{garment.fitNote}</p>
-          {garment.kind === "footwear" && (
-            <p className="mt-1.5 text-sm font-bold text-accent-deep">
-              Style pairing — footwear is not sent to virtual try-on. Choose a garment
-              below to preview it.
-            </p>
-          )}
         </div>
       </div>
 

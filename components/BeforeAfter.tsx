@@ -11,11 +11,12 @@ type BeforeAfterProps = {
   autoPlay?: boolean;
   /** Show the "drag or use arrow keys" hint under the slider */
   showHint?: boolean;
-  /** Show the "Generated with AI" badge (off only for the hero showcase) */
-  showBadge?: boolean;
+  /** One-shot sweep from 15% to 85% over ~2.5s (hero showcase choreography) */
+  sweep?: boolean;
 };
 
 const AUTOPLAY_PERIOD_MS = 7000;
+const SWEEP_MS = 2500;
 
 function subscribeReducedMotion(onChange: () => void) {
   const query = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -30,15 +31,16 @@ export default function BeforeAfter({
   afterAlt,
   autoPlay = false,
   showHint = true,
-  showBadge = true,
+  sweep = false,
 }: BeforeAfterProps) {
-  const [split, setSplit] = useState(autoPlay ? 25 : 55);
+  const [split, setSplit] = useState(sweep ? 15 : autoPlay ? 25 : 55);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [userPaused, setUserPaused] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
   const phaseRef = useRef(-Math.PI / 2); // sin(phase) = -1 → starts at 25%
+  const sweepMsRef = useRef(0);
 
   const reducedMotion = useSyncExternalStore(
     subscribeReducedMotion,
@@ -46,7 +48,8 @@ export default function BeforeAfter({
     () => false,
   );
 
-  const animating = autoPlay && !reducedMotion && !hovered && !focused && !userPaused;
+  const animating =
+    (autoPlay || sweep) && !reducedMotion && !hovered && !focused && !userPaused;
 
   useEffect(() => {
     if (!animating) return;
@@ -55,13 +58,23 @@ export default function BeforeAfter({
     const tick = (now: number) => {
       const dt = now - last;
       last = now;
-      phaseRef.current += (dt * 2 * Math.PI) / AUTOPLAY_PERIOD_MS;
-      setSplit(50 + 25 * Math.sin(phaseRef.current));
+      if (sweep) {
+        sweepMsRef.current = Math.min(SWEEP_MS, sweepMsRef.current + dt);
+        const p = sweepMsRef.current / SWEEP_MS;
+        const ease = (q: number) => (q < 0.5 ? 2 * q * q : 1 - Math.pow(-2 * q + 2, 2) / 2);
+        // 15% → 85% reveals the result, then settles back to a balanced 50%
+        // so the rested frame still shows the transformation half-and-half.
+        setSplit(p < 0.7 ? 15 + 70 * ease(p / 0.7) : 85 - 35 * ease((p - 0.7) / 0.3));
+        if (p >= 1) return; // sweep complete: rest at 50%
+      } else {
+        phaseRef.current += (dt * 2 * Math.PI) / AUTOPLAY_PERIOD_MS;
+        setSplit(50 + 25 * Math.sin(phaseRef.current));
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [animating]);
+  }, [animating, sweep]);
 
   // Reduced motion: rest at 50% until the user takes manual control.
   const displayedSplit = reducedMotion && !userPaused ? 50 : split;
@@ -112,20 +125,15 @@ export default function BeforeAfter({
           draggable={false}
         />
 
-        <span className="absolute left-3 top-3 rounded-md bg-ink px-3 py-1 text-sm font-bold text-paper">
+        <span className="pointer-events-none absolute left-3 top-3 z-20 rounded-md bg-ink px-3 py-1 text-sm font-bold text-paper">
           Before
         </span>
-        <span className="absolute right-3 top-3 rounded-md bg-ink px-3 py-1 text-sm font-bold text-paper">
+        <span className="pointer-events-none absolute right-3 top-3 z-20 rounded-md bg-ink px-3 py-1 text-sm font-bold text-paper">
           After
         </span>
-        {showBadge && (
-          <span className="absolute bottom-3 right-3 rounded-md bg-accent px-3 py-1.5 text-sm font-bold text-white">
-            Generated with AI
-          </span>
-        )}
 
         {/* Divider + handle (visual only; the range input below is the control) */}
-        <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 w-1 bg-accent" style={{ left: `calc(${displayedSplit}% - 2px)` }}>
+        <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 z-10 w-1 bg-accent" style={{ left: `calc(${displayedSplit}% - 2px)` }}>
           <span className="absolute left-1/2 top-1/2 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-[3px] border-ink bg-paper text-xl font-bold text-ink">
             ↔
           </span>

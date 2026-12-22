@@ -1,109 +1,79 @@
 "use client";
 
+import Link from "next/link";
+import { usePathname } from "next/navigation";
 import AccessGate from "./AccessGate";
 import Logo from "./Logo";
-import { CATEGORIES } from "@/lib/catalog";
-import type { Category } from "@/lib/catalog";
-import type { Mode } from "@/lib/mode";
+import { useAccess } from "./AccessProvider";
+import { useSavedIds } from "@/lib/saved";
 
-type HeaderProps = {
-  mode: Mode;
-  onModeChange: (mode: Mode) => void;
-  unlocked: boolean;
-  onUnlocked: () => void;
-  category: Category;
-  onCategoryChange: (category: Category) => void;
-  showCategories: boolean;
-};
+const NAV = [
+  { href: "/collection", label: "Collection" },
+  { href: "/try-on", label: "Try on" },
+  { href: "/retailers", label: "For retailers" },
+] as const;
 
-export default function Header({
-  mode,
-  onModeChange,
-  unlocked,
-  onUnlocked,
-  category,
-  onCategoryChange,
-  showCategories,
-}: HeaderProps) {
+export default function Header() {
+  const pathname = usePathname();
+  const { unlocked, markUnlocked } = useAccess();
+  const savedIds = useSavedIds();
+
   return (
     <header className="sticky top-0 z-40 border-b border-soft bg-paper/95 backdrop-blur-sm">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3 sm:px-6 lg:px-8">
-        <a href="#top" aria-label="FitAsYouAre — back to top" className="text-ink">
+        <Link href="/" aria-label="FitAsYouAre — home" className="text-ink">
           <Logo />
-        </a>
+        </Link>
 
-        <nav aria-label="Sections" className="ml-auto hidden items-center gap-6 text-base font-bold md:flex">
-          {mode === "consumer" && (
-            <a href="#collection" className="underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline">
-              The collection
-            </a>
-          )}
-          <a href="#how-it-works" className="underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline">
-            How it works
-          </a>
-        </nav>
-
-        <div className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-2 md:ml-0">
-          <AccessGate unlocked={unlocked} onUnlocked={onUnlocked} />
-        <fieldset>
-          <legend className="sr-only">Choose shopping mode</legend>
-          <div className="flex gap-1 rounded-full border border-soft bg-stone/60 p-1" role="presentation">
-            {(
-              [
-                { value: "consumer", label: "For you" },
-                { value: "retailer", label: "For retailers" },
-              ] as const
-            ).map((option) => (
-              <span key={option.value} className="relative">
-                <input
-                  type="radio"
-                  name="mode"
-                  value={option.value}
-                  checked={mode === option.value}
-                  onChange={() => onModeChange(option.value)}
-                  className="peer sr-only"
-                  aria-label={option.label}
-                />
-                <span
-                  aria-hidden="true"
-                  className="block cursor-pointer rounded-full px-4 py-1.5 text-base font-bold transition-colors duration-150 peer-checked:bg-ink peer-checked:text-paper peer-checked:shadow-sm peer-focus-visible:outline peer-focus-visible:outline-3 peer-focus-visible:outline-accent peer-focus-visible:outline-offset-2"
+        <div className="ml-auto flex flex-wrap items-center gap-x-5 gap-y-2">
+          <nav aria-label="Sections" className="flex items-center gap-5 text-base font-bold">
+            {NAV.map((item) => {
+              const current = pathname === item.href || pathname.startsWith(`${item.href}/`);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  aria-current={current ? "page" : undefined}
+                  className={`underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline ${
+                    current ? "text-accent-deep" : ""
+                  }`}
                 >
-                  {option.label}
-                </span>
+                  {item.label}
+                </Link>
+              );
+            })}
+          </nav>
+
+          <Link
+            href="/collection?saved=1"
+            aria-label={`Saved looks — ${savedIds.length} saved`}
+            className="relative rounded-full p-1.5 text-ink transition-colors duration-150 hover:text-accent-deep"
+          >
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              className="h-6 w-6"
+              fill={savedIds.length > 0 ? "currentColor" : "none"}
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z" />
+            </svg>
+            {savedIds.length > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-accent px-1 text-xs font-bold text-white"
+              >
+                {savedIds.length}
               </span>
-            ))}
-          </div>
-        </fieldset>
+            )}
+          </Link>
+
+          <AccessGate unlocked={unlocked} onUnlocked={markUnlocked} />
         </div>
       </div>
-
-      {showCategories && (
-        <div className="border-t border-soft">
-          <nav aria-label="Collection categories" className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-            <ul className="flex gap-1 overflow-x-auto py-2.5">
-              {CATEGORIES.map((item) => {
-                const selected = category === item;
-                return (
-                  <li key={item} className="shrink-0">
-                    <button
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => onCategoryChange(item)}
-                      className={`whitespace-nowrap rounded-full px-4 py-1.5 font-bold transition-colors duration-150 ${
-                        selected
-                          ? "bg-ink text-paper shadow-sm"
-                          : "text-ink hover:bg-stone hover:text-accent-deep"
-                      }`}
-                    >
-                      {item}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </nav>
-        </div>
-      )}
     </header>
   );
 }

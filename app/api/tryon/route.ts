@@ -18,6 +18,26 @@ export const maxDuration = 60;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const ALLOWED_TYPES = new Set(["image/jpeg", "image/png"]);
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
+const MAX_CUSTOM_KEY_LENGTH = 1024;
+
+/**
+ * Optional BYOK: a judge may bring their own Clothsy key (sent as the
+ * `x-clothsy-api-key` header) so try-ons run on their key instead of the
+ * site's. The key is used for this request only — never stored, logged,
+ * or echoed back — and the judge access-code gate still applies either way.
+ */
+function requestClothsyKey(request: Request): string | undefined {
+  const custom = request.headers.get("x-clothsy-api-key")?.trim() ?? "";
+  return custom || undefined;
+}
+
+function customKeyProblem(request: Request): NextResponse | null {
+  const custom = request.headers.get("x-clothsy-api-key")?.trim() ?? "";
+  if (custom.length > MAX_CUSTOM_KEY_LENGTH) {
+    return jsonError("That API key looks invalid. Please check it and try again.", 400);
+  }
+  return null;
+}
 
 function jsonError(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
@@ -46,7 +66,11 @@ function requireSameOrigin(request: Request): NextResponse | null {
   const origin = request.headers.get("origin");
   if (!origin) return null;
   try {
-    if (new URL(origin).host !== new URL(request.url).host) {
+    // Compare against the Host header, not request.url: Next may normalize
+    // the URL host (e.g. localhost), which would reject same-origin calls
+    // made from 127.0.0.1 during local testing.
+    const host = request.headers.get("host") ?? new URL(request.url).host;
+    if (new URL(origin).host !== host) {
       return jsonError("Requests must come from the FitAsYouAre site itself.", 403);
     }
   } catch {
@@ -97,7 +121,7 @@ function describeError(error: unknown): NextResponse {
   if (typeof e?.status === "number" && typeof e?.message === "string") {
     const hint =
       e.status === 401
-        ? "Clothsy rejected the API key. Check CLOTHSY_API_KEY on the server."
+        ? "Clothsy rejected the API key. Check the server key, or the key you entered, and try again."
         : e.status === 429
           ? "Clothsy is rate-limiting right now. Wait a few seconds and try again."
           : e.message;
@@ -114,6 +138,8 @@ export async function POST(request: Request) {
   if (originProblem) return originProblem;
   const accessProblem = await requireAccess();
   if (accessProblem) return accessProblem;
+  const keyProblem = customKeyProblem(request);
+  if (keyProblem) return keyProblem;
 
   let form: FormData;
   try {
@@ -136,7 +162,7 @@ export async function POST(request: Request) {
   const mode = String(form.get("mode") ?? "consumer");
 
   try {
-    const clothsy = getClothsy();
+    const clothsy = getClothsy(requestClothsyKey(request));
 
     // --- Person image -------------------------------------------------------
     const personSource = String(form.get("personSource") ?? "demo");
@@ -217,13 +243,15 @@ export async function POST(request: Request) {
 export async function GET(request: Request) {
   const accessProblem = await requireAccess();
   if (accessProblem) return accessProblem;
+  const keyProblem = customKeyProblem(request);
+  if (keyProblem) return keyProblem;
 
   const id = new URL(request.url).searchParams.get("id") ?? "";
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
     return jsonError("Missing try-on id.", 400);
   }
   try {
-    const clothsy = getClothsy();
+    const clothsy = getClothsy(requestClothsyKey(request));
     const tryon = await clothsy.tryons.retrieve(id);
     return NextResponse.json({
       id: tryon.id,

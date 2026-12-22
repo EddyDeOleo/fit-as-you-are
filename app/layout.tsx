@@ -3,6 +3,7 @@ import { Fraunces, Atkinson_Hyperlegible } from "next/font/google";
 import { AccessProvider } from "@/components/AccessProvider";
 import Footer from "@/components/Footer";
 import Header from "@/components/Header";
+import SiteAssistant from "@/components/SiteAssistant";
 import "./globals.css";
 
 const fraunces = Fraunces({
@@ -42,6 +43,7 @@ export default function RootLayout({
             {children}
             <Footer />
           </div>
+          <SiteAssistant />
         </AccessProvider>
       </body>
     </html>

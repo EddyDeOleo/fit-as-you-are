@@ -45,9 +45,8 @@ export type Garment = {
 
 export type DemoModel = {
   id: string;
-  label: string;
-  /** Compact visible caption under the card image */
-  short: string;
+  /** Short visible caption under the card image */
+  caption: string;
   description: string;
   imageSrc: string;
 };
@@ -55,24 +54,21 @@ export type DemoModel = {
 export const DEMO_MODELS: DemoModel[] = [
   {
     id: "wheelchair-model-1",
-    label: "Demo model",
-    short: "Seated in a wheelchair · facing camera",
+    caption: "Wheelchair",
     description:
       "Adult model with short dark hair seated in a manual wheelchair facing the camera, wearing a grey t-shirt, navy sweatpants, and light grey sneakers, feet resting on the wheelchair footrests.",
     imageSrc: "/demo/model.jpeg",
   },
   {
     id: "seated-bench-model",
-    label: "Demo model",
-    short: "Seated on a bench · facing camera",
+    caption: "Seated bench",
     description:
       "Adult model with shoulder-length dark locs seated on a wooden bench facing the camera, wearing a grey t-shirt, navy trousers, and white sneakers, both feet flat on the wooden floor.",
     imageSrc: "/demo/model-seated-bench.jpeg",
   },
   {
     id: "prosthetic-model",
-    label: "Demo model",
-    short: "Seated on a stool · prosthetic leg",
+    caption: "Prosthetic leg",
     description:
       "Adult model with short dark hair and a trimmed beard seated on a wooden stool facing the camera, wearing a grey t-shirt and navy shorts, with a black carbon-fibre prosthetic left leg ending in a black sneaker, and a natural right leg in a matching black sneaker resting on the floor.",
     imageSrc: "/demo/model-prosthetic.jpeg",

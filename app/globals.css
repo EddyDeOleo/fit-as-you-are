@@ -56,3 +56,49 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Accessibility settings (classes toggled on <html> by AccessibilityMenu) */
+
+/* Epilepsy / motion safety: practically stop animation + smooth scrolling */
+html.a11y-seizure-safe {
+  scroll-behavior: auto;
+}
+html.a11y-seizure-safe *,
+html.a11y-seizure-safe *::before,
+html.a11y-seizure-safe *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+/* Low vision: larger root type (everything rem-based scales up) */
+html.a11y-vision {
+  font-size: 125%;
+}
+html.a11y-vision a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Dyslexia friendly: wider spacing, taller lines */
+html.a11y-dyslexia body {
+  letter-spacing: 0.035em;
+  word-spacing: 0.08em;
+  line-height: 1.8;
+}
+
+/* Calm layout: more breathing room between lines of text */
+html.a11y-adhd body {
+  line-height: 1.8;
+}
+
+/* Motor: generously sized targets (WCAG 2.5.8+) */
+html.a11y-motor :where(button, a, input, select, textarea, [role="switch"]) {
+  min-height: 2.75rem;
+}
+
+/* Colour vision: never rely on colour alone — underline links, bolder focus */
+html.a11y-color-blindness a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

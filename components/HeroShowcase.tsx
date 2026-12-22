@@ -56,7 +56,23 @@ const FADE_MS = 600;
 function subscribeReducedMotion(onChange: () => void) {
   const query = window.matchMedia("(prefers-reduced-motion: reduce)");
   query.addEventListener("change", onChange);
-  return () => query.removeEventListener("change", onChange);
+  // Seizure-safe accessibility setting also counts as reduced motion.
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["class"],
+  });
+  return () => {
+    query.removeEventListener("change", onChange);
+    observer.disconnect();
+  };
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+    document.documentElement.classList.contains("a11y-seizure-safe")
+  );
 }
 
 type LeavingSlide = { slide: Slide; hasAfter: boolean; key: number };
@@ -87,7 +103,7 @@ export default function HeroShowcase() {
 
   const reducedMotion = useSyncExternalStore(
     subscribeReducedMotion,
-    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    prefersReducedMotion,
     () => false,
   );
 

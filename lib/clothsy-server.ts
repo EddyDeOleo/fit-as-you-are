@@ -18,8 +18,13 @@ export function clothsyApiKey(): string | null {
   return key;
 }
 
-export function getClothsy(): Clothsy {
-  const apiKey = clothsyApiKey();
+/**
+ * Build a client for one request. A visitor-supplied BYOK key wins over the
+ * server env key; either way the key is used for that request only and is
+ * never logged. With neither, live try-on is not configured.
+ */
+export function getClothsy(apiKeyOverride?: string): Clothsy {
+  const apiKey = apiKeyOverride?.trim() || clothsyApiKey();
   if (!apiKey) throw new TryOnNotConfiguredError();
   return new Clothsy({ apiKey, timeoutMs: 60_000, maxRetries: 2 });
 }

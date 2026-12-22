@@ -12,10 +12,12 @@ import { useSavedIds } from "@/lib/saved";
  */
 export default function CollectionGrid({
   initialSavedOnly,
+  initialCategory = "All",
 }: {
   initialSavedOnly: boolean;
+  initialCategory?: Category;
 }) {
-  const [category, setCategory] = useState<Category>("All");
+  const [category, setCategory] = useState<Category>(initialCategory);
   const [savedOnly, setSavedOnly] = useState(initialSavedOnly);
   const savedIds = useSavedIds();
 

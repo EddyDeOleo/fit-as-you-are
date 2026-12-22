@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import AccessGate from "./AccessGate";
+import AccessibilityMenu from "./AccessibilityMenu";
 import Logo from "./Logo";
 import { useAccess } from "./AccessProvider";
 import { useSavedIds } from "@/lib/saved";
@@ -70,6 +71,8 @@ export default function Header() {
               </span>
             )}
           </Link>
+
+          <AccessibilityMenu />
 
           <AccessGate unlocked={unlocked} onUnlocked={markUnlocked} />
         </div>

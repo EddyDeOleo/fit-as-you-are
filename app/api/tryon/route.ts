@@ -1,0 +1,237 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { cookies } from "next/headers";
+import { NextResponse } from "next/server";
+import { DEMO_MODELS, GARMENTS } from "@/lib/catalog";
+import {
+  TryOnNotConfiguredError,
+  getClothsy,
+} from "@/lib/clothsy-server";
+import {
+  ACCESS_COOKIE,
+  expectedAccessCode,
+  isAccessCookieValid,
+} from "@/lib/access-server";
+
+export const maxDuration = 60;
+
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const ALLOWED_TYPES = new Set(["image/jpeg", "image/png"]);
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
+
+function jsonError(message: string, status: number) {
+  return NextResponse.json({ error: message }, { status });
+}
+
+/** Live try-on calls are gated behind the judge/testing access cookie so
+ *  public visitors (and bots) cannot spend the team's credits. */
+async function requireAccess(): Promise<NextResponse | null> {
+  if (!expectedAccessCode()) {
+    return jsonError(
+      "Live try-on is not configured yet. Set JUDGE_ACCESS_CODE on the server.",
+      503,
+    );
+  }
+  const store = await cookies();
+  if (!isAccessCookieValid(store.get(ACCESS_COOKIE)?.value)) {
+    return jsonError(
+      "Enter the judge access code first — it protects the team's try-on credits.",
+      403,
+    );
+  }
+  return null;
+}
+
+function requireSameOrigin(request: Request): NextResponse | null {
+  const origin = request.headers.get("origin");
+  if (!origin) return null;
+  try {
+    if (new URL(origin).host !== new URL(request.url).host) {
+      return jsonError("Requests must come from the FitAsYouAre site itself.", 403);
+    }
+  } catch {
+    return jsonError("Requests must come from the FitAsYouAre site itself.", 403);
+  }
+  return null;
+}
+
+function validateImageFile(file: File, label: string): NextResponse | null {
+  if (!ALLOWED_TYPES.has(file.type)) {
+    return jsonError(`${label} must be a JPEG or PNG image.`, 400);
+  }
+  if (file.size === 0 || file.size > MAX_IMAGE_BYTES) {
+    return jsonError(`${label} must be under 4 MB. Your photo is shrunk automatically — if this still appears, choose a smaller image.`, 400);
+  }
+  return null;
+}
+
+type OwnImage = { bytes: Uint8Array; filename: string; contentType: "image/jpeg" | "image/png" };
+
+/**
+ * Load one of our own catalog/demo images and hand its bytes to the SDK for
+ * upload. Fetching through our own origin works locally and in production;
+ * reading from disk is the fallback for serverless runtimes.
+ */
+async function loadOwnImage(request: Request, publicPath: string): Promise<OwnImage> {
+  const filename = path.basename(publicPath);
+  const contentType: OwnImage["contentType"] = filename.toLowerCase().endsWith(".png")
+    ? "image/png"
+    : "image/jpeg";
+  try {
+    const res = await fetch(new URL(publicPath, request.url));
+    if (res.ok) {
+      return { bytes: new Uint8Array(await res.arrayBuffer()), filename, contentType };
+    }
+  } catch {
+    // Fall through to disk.
+  }
+  const bytes = await readFile(path.join(process.cwd(), "public", publicPath));
+  return { bytes: new Uint8Array(bytes), filename, contentType };
+}
+
+function describeError(error: unknown): NextResponse {
+  if (error instanceof TryOnNotConfiguredError) {
+    return jsonError(error.message, 503);
+  }
+  const e = error as { status?: unknown; code?: unknown; message?: unknown };
+  if (typeof e?.status === "number" && typeof e?.message === "string") {
+    const hint =
+      e.status === 401
+        ? "Clothsy rejected the API key. Check CLOTHSY_API_KEY on the server."
+        : e.status === 429
+          ? "Clothsy is rate-limiting right now. Wait a few seconds and try again."
+          : e.message;
+    return jsonError(hint, e.status >= 400 && e.status < 600 ? e.status : 502);
+  }
+  return jsonError(
+    "Something went wrong starting your preview. Please try again.",
+    502,
+  );
+}
+
+export async function POST(request: Request) {
+  const originProblem = requireSameOrigin(request);
+  if (originProblem) return originProblem;
+  const accessProblem = await requireAccess();
+  if (accessProblem) return accessProblem;
+
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return jsonError("Send the try-on as a form upload with a photo.", 400);
+  }
+
+  if (form.get("consent") !== "true") {
+    return jsonError(
+      "Adult consent is required before any photo is processed.",
+      400,
+    );
+  }
+  const requestId = String(form.get("requestId") ?? "");
+  if (!REQUEST_ID_PATTERN.test(requestId)) {
+    return jsonError("Missing or invalid request id. Reload the page and try again.", 400);
+  }
+
+  const mode = String(form.get("mode") ?? "consumer");
+
+  try {
+    const clothsy = getClothsy();
+
+    // --- Person image -------------------------------------------------------
+    const personSource = String(form.get("personSource") ?? "demo");
+    let personUpload;
+    if (personSource === "upload") {
+      const photo = form.get("photo");
+      if (!(photo instanceof File)) {
+        return jsonError("Choose a photo of yourself, or pick a demo model.", 400);
+      }
+      const problem = validateImageFile(photo, "Your photo");
+      if (problem) return problem;
+      personUpload = await clothsy.images.upload(photo, {
+        filename: photo.name,
+        contentType: photo.type as "image/jpeg" | "image/png",
+      });
+    } else {
+      const model = DEMO_MODELS.find((m) => m.id === String(form.get("personId") ?? ""));
+      if (!model) return jsonError("Pick a demo model, or upload your own photo.", 400);
+      const own = await loadOwnImage(request, model.imageSrc);
+      personUpload = await clothsy.images.upload(own.bytes, {
+        filename: own.filename,
+        contentType: own.contentType,
+      });
+    }
+
+    // --- Garment image + title ---------------------------------------------
+    let garmentUpload;
+    let title: string;
+    if (mode === "retailer") {
+      const garmentFile = form.get("garmentFile");
+      if (!(garmentFile instanceof File)) {
+        return jsonError("Retailers: upload one garment photo (flat lay or on a hanger).", 400);
+      }
+      const problem = validateImageFile(garmentFile, "The garment photo");
+      if (problem) return problem;
+      title = String(form.get("garmentTitle") ?? "").trim().slice(0, 120);
+      if (!title) {
+        return jsonError("Give the garment a short name, like “Rust linen shirt”.", 400);
+      }
+      garmentUpload = await clothsy.images.upload(garmentFile, {
+        filename: garmentFile.name,
+        contentType: garmentFile.type as "image/jpeg" | "image/png",
+      });
+    } else {
+      const garment = GARMENTS.find((g) => g.id === String(form.get("garmentId") ?? ""));
+      if (!garment) return jsonError("Choose a garment from the catalog.", 400);
+      if (garment.kind === "footwear") {
+        return jsonError(
+          "Footwear is shown as a style pairing and is not sent to virtual try-on. Choose a garment.",
+          400,
+        );
+      }
+      title = garment.apiTitle;
+      const own = await loadOwnImage(request, garment.imageSrc);
+      garmentUpload = await clothsy.images.upload(own.bytes, {
+        filename: own.filename,
+        contentType: own.contentType,
+      });
+    }
+
+    // --- Create (async). The browser polls GET /api/tryon?id=… --------------
+    const created = await clothsy.tryons.create({
+      person: { imageId: personUpload.id },
+      garment: { imageId: garmentUpload.id },
+      title,
+      consent: true,
+      idempotencyKey: requestId,
+    });
+    return NextResponse.json(
+      { id: created.id, status: created.status },
+      { status: 202 },
+    );
+  } catch (error) {
+    return describeError(error);
+  }
+}
+
+export async function GET(request: Request) {
+  const accessProblem = await requireAccess();
+  if (accessProblem) return accessProblem;
+
+  const id = new URL(request.url).searchParams.get("id") ?? "";
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+    return jsonError("Missing try-on id.", 400);
+  }
+  try {
+    const clothsy = getClothsy();
+    const tryon = await clothsy.tryons.retrieve(id);
+    return NextResponse.json({
+      id: tryon.id,
+      status: tryon.status,
+      resultUrl: tryon.resultUrl,
+      message: tryon.message ?? null,
+    });
+  } catch (error) {
+    return describeError(error);
+  }
+}

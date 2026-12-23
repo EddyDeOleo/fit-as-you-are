@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import AccessGate from "./AccessGate";
 import AccessibilityMenu from "./AccessibilityMenu";
+import PreferencesMenu from "./PreferencesMenu";
 import Logo from "./Logo";
 import { useAccess } from "./AccessProvider";
 import { useSavedIds } from "@/lib/saved";
@@ -21,13 +22,13 @@ export default function Header() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-soft bg-paper/95 backdrop-blur-sm">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3 sm:px-6 lg:px-8">
+      <div className="flex w-full flex-wrap items-center justify-between gap-x-6 gap-y-3 px-6 py-3 lg:px-10">
         <Link href="/" aria-label="FitAsYouAre — home" className="text-ink">
           <Logo />
         </Link>
 
         <div className="ml-auto flex flex-wrap items-center gap-x-5 gap-y-2">
-          <nav aria-label="Sections" className="flex items-center gap-5 text-base font-bold">
+          <nav aria-label="Sections" className="flex items-center gap-5 text-base font-bold tracking-normal">
             {NAV.map((item) => {
               const current = pathname === item.href || pathname.startsWith(`${item.href}/`);
               return (
@@ -71,6 +72,8 @@ export default function Header() {
               </span>
             )}
           </Link>
+
+          <PreferencesMenu />
 
           <AccessibilityMenu />
 

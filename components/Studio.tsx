@@ -1,17 +1,22 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { DragEvent } from "react";
+import type { DragEvent, ReactNode } from "react";
 import AudioStylist from "./AudioStylist";
 import { useAccess } from "./AccessProvider";
 import BeforeAfter from "./BeforeAfter";
-import ByokKey from "./ByokKey";
+import GarmentPicker from "./GarmentPicker";
+import type { PickerTarget } from "./GarmentPicker";
 import ConsentNotice from "./ConsentNotice";
 import PersonPicker from "./PersonPicker";
 import RetailerGarment from "./RetailerGarment";
-import SelectedGarment from "./SelectedGarment";
-import { DEMO_MODELS, GARMENTS, garmentSpeechScript } from "@/lib/catalog";
+
+import { DEMO_MODELS, GARMENTS, SLOT_LABELS, outfitSpeechScript } from "@/lib/catalog";
+import type { Garment, GarmentSlot } from "@/lib/catalog";
+import { loadStoredSettings } from "@/lib/a11y";
 import { clothsyKeyHeaders } from "@/lib/byok";
+import { formatPrice, useLocale } from "@/lib/locale";
+import { toggleSavedId, useSavedIds } from "@/lib/saved";
 import { clearStoredConsent, hasStoredConsent, storeConsent } from "@/lib/consent";
 import { shrinkImage } from "@/lib/image";
 import type { Mode, PersonSource } from "@/lib/mode";
@@ -27,6 +32,14 @@ function newRequestId(): string {
     return crypto.randomUUID();
   }
   return `faya-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function deadlineFromNow(windowMs: number): number {
+  return Date.now() + windowMs;
+}
+
+function nowMs(): number {
+  return Date.now();
 }
 
 const SMALL_SCREEN_QUERY = "(max-width: 1023px)";
@@ -79,9 +92,12 @@ type StudioProps = {
   fixedMode: Mode;
   /** Preselect a catalog garment (e.g. from /try-on?garment=<id>). */
   initialGarmentId?: string;
+  /** Page heading block, rendered at the top of the preview column so the
+   *  controls rail can anchor flush under the header. */
+  header?: ReactNode;
 };
 
-export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
+export default function Studio({ fixedMode, initialGarmentId, header }: StudioProps) {
   const mode = fixedMode;
 
   const [consentOpen, setConsentOpen] = useState(false);
@@ -101,13 +117,25 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
   const { unlocked } = useAccess();
 
   const [personSource, setPersonSource] = useState<PersonSource>("upload");
-  const [demoId, setDemoId] = useState(DEMO_MODELS[0].id);
+  const [demoId, setDemoId] = useState(mode === "retailer" ? "" : DEMO_MODELS[0].id);
   const [personFile, setPersonFile] = useState<File | null>(null);
   const [personPreview, setPersonPreview] = useState<string | null>(null);
 
   const initialGarment =
     GARMENTS.find((g) => g.id === initialGarmentId) ?? GARMENTS[0];
-  const [garmentId, setGarmentId] = useState(initialGarment.id);
+  // Outfit slots: one top + one bottom, or a single full-piece dress.
+  const [topId, setTopId] = useState<string | null>(() =>
+    initialGarment.slot === "top" ? initialGarment.id : null,
+  );
+  const [bottomId, setBottomId] = useState<string | null>(() =>
+    initialGarment.slot === "bottom" ? initialGarment.id : null,
+  );
+  const [fullId, setFullId] = useState<string | null>(() =>
+    initialGarment.slot === "full" ? initialGarment.id : null,
+  );
+  const [picker, setPicker] = useState<{ target: PickerTarget; returnId: string } | null>(
+    null,
+  );
   const [retailerFile, setRetailerFile] = useState<File | null>(null);
   const [retailerTitle, setRetailerTitle] = useState("");
   const [retailerPreview, setRetailerPreview] = useState<string | null>(null);
@@ -117,15 +145,55 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
     const preselected = GARMENTS.find((g) => g.id === initialGarmentId);
     return preselected
       ? `${preselected.name} is loaded in the studio. Upload your photo or pick a demo model, then press See it on me.`
-      : "Upload your photo above, or pick a demo model, choose a garment, then press See it on me. Your preview will appear here.";
+      : mode === "retailer"
+        ? "Pick a seated demo model on the left or upload your own, add a garment photo on the right, then press Preview this garment."
+        : "Upload your photo above, or pick a demo model, choose a garment, then press See it on me. Your preview will appear here.";
   });
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   // No preloaded result: the preview starts empty until a live try-on finishes
   // (the home hero keeps its own locked showcase pair).
   const [resultUrl, setResultUrl] = useState<string | null>(null);
+  const [historyItems, setHistoryItems] = useState<
+    Array<{ id: string; resultUrl: string; garmentLabel: string; modelLabel: string }>
+  >([]);
+  const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
+  const [lightboxOpen, setLightboxOpen] = useState(false);
+  const expandBtnRef = useRef<HTMLButtonElement>(null);
   const [resultBlurred, setResultBlurred] = useState(false);
+
+  const closeLightbox = useCallback(() => {
+    setLightboxOpen(false);
+    expandBtnRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!lightboxOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeLightbox();
+    };
+    document.addEventListener("keydown", onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [lightboxOpen, closeLightbox]);
+
+  /** Restore an earlier generated preview from Recent previews (no new generation). */
+  function restoreHistoryItem(item: (typeof historyItems)[number]) {
+    setResultUrl(item.resultUrl);
+    setActiveHistoryId(item.id);
+    setPhase("success");
+    setViewMode(loadStoredSettings().motor ? "after" : "compare");
+    setAnnouncement(
+      `Showing your earlier preview: ${item.garmentLabel} on ${item.modelLabel}. Use the comparison slider or press Listen for the full description.`,
+    );
+  }
   const [canvasDrag, setCanvasDrag] = useState(false);
   const [toastDismissed, setToastDismissed] = useState<string | null>(null);
+  const [toastClosing, setToastClosing] = useState(false);
+  const toastTimerRef = useRef<number | undefined>(undefined);
 
   // Collapsible controls sidebar (Steps 1 & 2). Open by default; on small
   // screens it starts collapsed (preview leads) until the user opens it.
@@ -143,11 +211,104 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
   const requestIdRef = useRef<string | null>(null);
   const attemptRef = useRef(0);
   const personInputRef = useRef<HTMLInputElement>(null);
+  const retailerModelInputRef = useRef<HTMLInputElement>(null);
 
-  const selectedGarment = useMemo(
-    () => GARMENTS.find((g) => g.id === garmentId) ?? GARMENTS[0],
-    [garmentId],
-  );
+  const outfit = useMemo<Garment[]>(() => {
+    const byId = (id: string | null) => GARMENTS.find((g) => g.id === id);
+    const full = byId(fullId);
+    if (full) return [full];
+    const pieces: Garment[] = [];
+    const top = byId(topId);
+    if (top) pieces.push(top);
+    const bottom = byId(bottomId);
+    if (bottom) pieces.push(bottom);
+    return pieces;
+  }, [topId, bottomId, fullId]);
+  const outfitLabel = outfit.map((g) => g.name).join(" with ");
+  const fullGarment = outfit.find((g) => g.slot === "full");
+  const topGarment = outfit.find((g) => g.slot === "top");
+  const bottomGarment = outfit.find((g) => g.slot === "bottom");
+  const outfitTotal = outfit.reduce((sum, g) => sum + g.price, 0);
+  const outfitTags = [...new Set(outfit.flatMap((g) => g.tags))];
+  const { currency, lang } = useLocale();
+  const savedIds = useSavedIds();
+  const outfitSaved =
+    outfit.length > 0 && outfit.every((g) => savedIds.includes(g.id));
+
+  function slotCard(slot: GarmentSlot, garment: Garment) {
+    return (
+      <div>
+        <p className="mb-1 text-xs font-bold uppercase tracking-wider text-muted">
+          {SLOT_LABELS[slot]}
+        </p>
+        <div className="flex items-center gap-3 rounded-xl border border-soft bg-paper p-2.5">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={garment.imageSrc}
+            alt=""
+            className="h-16 w-12 shrink-0 rounded bg-stone object-cover"
+          />
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-bold leading-tight">{garment.name}</p>
+            <p className="text-xs text-muted">{garment.colourName}</p>
+            <p className="text-xs font-bold">
+              {formatPrice(garment.price, currency, lang)}
+            </p>
+          </div>
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            <button
+              id={`outfit-change-${slot}`}
+              type="button"
+              onClick={() => openPicker(slot, `outfit-change-${slot}`)}
+              aria-haspopup="dialog"
+              className="text-xs font-bold text-accent-deep underline-offset-4 transition-colors duration-150 hover:underline"
+            >
+              Change
+            </button>
+            <button
+              type="button"
+              onClick={() => removeFromSlot(slot)}
+              aria-label={`Remove ${garment.name}`}
+              className="flex h-7 w-7 items-center justify-center rounded-md text-ink transition-colors duration-150 hover:bg-stone"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                className="h-4 w-4"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  function addSlotPrompt(slot: GarmentSlot) {
+    return (
+      <div>
+        <p className="mb-1 text-xs font-bold uppercase tracking-wider text-muted">
+          {SLOT_LABELS[slot]}
+        </p>
+        <button
+          id={`outfit-add-${slot}`}
+          type="button"
+          onClick={() => openPicker(slot, `outfit-add-${slot}`)}
+          aria-haspopup="dialog"
+          className="w-full rounded-xl border border-dashed border-inputline bg-stone/50 px-3 py-3 text-sm font-bold text-muted transition-colors duration-150 hover:border-accent hover:text-accent-deep"
+        >
+          + Add {slot === "full" ? "a dress" : `a ${slot}`}
+        </button>
+      </div>
+    );
+  }
   const selectedModel = useMemo(
     () => DEMO_MODELS.find((m) => m.id === demoId) ?? DEMO_MODELS[0],
     [demoId],
@@ -155,26 +316,22 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
   // Catalog browsing lives on /collection; this studio receives its garment via props.
 
   const beforeSrc =
-    mode === "consumer" && personSource === "upload" && personPreview
-      ? personPreview
-      : selectedModel.imageSrc;
+    personSource === "upload" && personPreview ? personPreview : selectedModel.imageSrc;
   const beforeAlt =
-    mode === "consumer" && personSource === "upload"
+    personSource === "upload" && personPreview
       ? "Your original photo, before the AI try-on"
       : `Before: ${selectedModel.description}`;
 
   const hasPerson =
-    mode === "retailer" ||
-    personSource === "demo" ||
-    (personSource === "upload" && personPreview !== null);
+    personSource === "demo" || (personSource === "upload" && personPreview !== null);
 
   const speechScript = useMemo(() => {
     if (mode === "retailer") {
       const name = retailerTitle.trim() || "your garment";
       return `Retailer preview: ${name}, shown on a seated demo model. Upload a clear flat-lay or hanger photo for the most accurate preview, and name the colour and garment type so the fit lands well.`;
     }
-    return garmentSpeechScript(selectedGarment);
-  }, [mode, retailerTitle, selectedGarment]);
+    return outfitSpeechScript(outfit);
+  }, [mode, retailerTitle, outfit]);
 
   // Consent is read via useSyncExternalStore above (no mount effect needed).
 
@@ -210,6 +367,36 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
     setTimeout(() => hideControlsRef.current?.focus(), 0);
   }
 
+  /** Collapsed rail icon: expand the sidebar and land on that step's control. */
+  function jumpToStep(step: 1 | 2) {
+    setSidebarChoice(true);
+    setTimeout(() => {
+      const root = document.getElementById("studio-controls");
+      if (!root) return;
+      const target =
+        step === 1
+          ? root.querySelector<HTMLElement>('input[name^="demo-model"]')
+          : mode === "retailer"
+            ? document.querySelector<HTMLElement>("#retailer-garment-photo")
+            : (root.querySelector<HTMLElement>('button[aria-haspopup="dialog"]') ??
+              root.querySelector<HTMLElement>("#recent-previews-heading") ??
+              root.querySelector<HTMLElement>('input[type="text"]'));
+      target?.focus();
+    }, 60);
+  }
+
+  // Mobile slide-over drawer: Escape closes it.
+  useEffect(() => {
+    if (!sidebarOpen || !smallScreen) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      setSidebarChoice(false);
+      setTimeout(() => openControlsRef.current?.focus(), 0);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [sidebarOpen, smallScreen]);
+
   function handlePersonFile(file: File | null) {
     if (personPreviewRef.current) URL.revokeObjectURL(personPreviewRef.current);
     const url = file ? URL.createObjectURL(file) : null;
@@ -221,7 +408,6 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
   }
 
   function handleCanvasDragOver(e: DragEvent) {
-    if (mode !== "consumer") return;
     e.preventDefault();
     setCanvasDrag(true);
   }
@@ -231,7 +417,6 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
   }
 
   function handleCanvasDrop(e: DragEvent) {
-    if (mode !== "consumer") return;
     e.preventDefault();
     setCanvasDrag(false);
     const dropped = e.dataTransfer.files?.[0] ?? null;
@@ -247,13 +432,77 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
     resetAttempt();
   }
 
+  /** Preview view: segmented control (Before / Compare / After) so the
+   *  finished look is reachable without dragging the comparison slider. */
+  const [viewMode, setViewMode] = useState<"before" | "compare" | "after">("compare");
+
   /** Any selection change invalidates the old result and its idempotency key. */
   function resetAttempt() {
     requestIdRef.current = null;
     setResultUrl(null);
     setResultBlurred(false);
+    setViewMode("compare");
     setErrorMessage(null);
     if (phase !== "working") setPhase("idle");
+  }
+
+  /** Apply a pick in one slot, enforcing outfit rules (a dress clears
+   *  top+bottom; a top or bottom clears any dress). */
+  function applyOutfitPick(slot: GarmentSlot, id: string) {
+    if (slot === "full") {
+      setFullId(id);
+      setTopId(null);
+      setBottomId(null);
+    } else if (slot === "top") {
+      setTopId(id);
+      setFullId(null);
+    } else {
+      setBottomId(id);
+      setFullId(null);
+    }
+    resetAttempt();
+    const garment = GARMENTS.find((g) => g.id === id);
+    if (garment) {
+      setAnnouncement(`${garment.name} selected. Press See it on me when you're ready.`);
+    }
+  }
+
+  function removeFromSlot(slot: GarmentSlot) {
+    if (slot === "top") setTopId(null);
+    else if (slot === "bottom") setBottomId(null);
+    else setFullId(null);
+    resetAttempt();
+  }
+
+  function openPicker(target: PickerTarget, returnId: string) {
+    setPicker({ target, returnId });
+  }
+
+  function closePicker() {
+    const returnId = picker?.returnId;
+    setPicker(null);
+    if (returnId) {
+      setTimeout(() => {
+        // The trigger may have been replaced by its slot card (e.g. an
+        // "+ Add" prompt becomes the picked piece) — fall back to a slot
+        // Change button so focus never drops to the page body.
+        const el =
+          document.getElementById(returnId) ??
+          document.querySelector<HTMLElement>('[id^="outfit-change-"]');
+        el?.focus();
+      }, 0);
+    }
+  }
+
+  function toggleOutfitSaved() {
+    if (outfit.length === 0) return;
+    if (outfitSaved) {
+      outfit.forEach((g) => toggleSavedId(g.id));
+    } else {
+      outfit.forEach((g) => {
+        if (!savedIds.includes(g.id)) toggleSavedId(g.id);
+      });
+    }
   }
 
   function handleAgree() {
@@ -279,7 +528,8 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
    *  blob download). A probe fetch first so failures land on the toast. */
   async function downloadResult() {
     if (!resultUrl) return;
-    const slug = mode === "retailer" ? "retailer-preview" : selectedGarment.id;
+    const slug =
+      mode === "retailer" ? "retailer-preview" : outfit.map((g) => g.id).join("-");
     const filename = `fitasyouare-${slug}.jpg`;
     const proxyUrl = `/api/download?url=${encodeURIComponent(resultUrl)}&filename=${encodeURIComponent(filename)}`;
     try {
@@ -296,6 +546,7 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
       setPhase("error");
       setErrorMessage("We couldn't download that image. Please try again in a moment.");
       setToastDismissed(null);
+      setToastClosing(false);
       setAnnouncement("");
     }
   }
@@ -303,8 +554,14 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
   function prerequisiteProblem(consentOk: boolean = consentGiven): string | null {
     if (!consentOk) return "We'll ask for adult consent before your first live try-on — just once.";
     if (!unlocked) return "Enter the access code from the header to use live try-on. Browsing works without it.";
+    if (mode === "consumer" && outfit.length === 0) {
+      return "Choose a garment in step 2 — a top, a bottom, or a dress.";
+    }
     if (mode === "consumer" && personSource === "upload" && !personFile) {
       return "Choose your photo, or switch back to a demo model.";
+    }
+    if (mode === "retailer" && personSource === "upload" && !personFile) {
+      return "Upload your own model photo, or pick a demo model on the left.";
     }
     if (mode === "retailer" && !retailerFile) return "Upload one garment photo to preview.";
     if (mode === "retailer" && !retailerTitle.trim()) {
@@ -327,6 +584,7 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
       setPhase("error");
       setErrorMessage(problem);
       setToastDismissed(null);
+      setToastClosing(false);
       // The alert below speaks the detail; keep the live region from repeating it.
       setAnnouncement("");
       return;
@@ -337,7 +595,11 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
     setPhase("working");
     setErrorMessage(null);
     setResultUrl(null);
-    setAnnouncement("Sending your photo and garment to Clothsy.");
+    setAnnouncement(
+      mode === "consumer" && outfit.length === 2
+        ? "Applying your outfit (2 pieces) — this can take a little longer."
+        : "Sending your photo and garment to the try-on service.",
+    );
 
     const isStale = () => attemptRef.current !== attempt;
 
@@ -346,22 +608,25 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
       form.set("mode", mode);
       form.set("consent", "true");
       form.set("requestId", requestIdRef.current);
-      form.set("personSource", mode === "retailer" ? "demo" : personSource);
+      form.set("personSource", personSource);
       form.set("personId", demoId);
       if (mode === "consumer") {
-        form.set("garmentId", garmentId);
-        if (personSource === "upload" && personFile) {
-          form.set("photo", await shrinkImage(personFile));
-        }
+        form.set("garmentIds", JSON.stringify(outfit.map((g) => g.id)));
       } else {
         form.set("garmentTitle", retailerTitle.trim());
         if (retailerFile) form.set("garmentFile", await shrinkImage(retailerFile));
+      }
+      if (personSource === "upload" && personFile) {
+        form.set("photo", await shrinkImage(personFile));
       }
 
       // Bound the create call so a hung connection can't spin forever; a
       // retry reuses the same Idempotency-Key, so it never double-charges.
       const createController = new AbortController();
-      const createTimer = setTimeout(() => createController.abort(), 60_000);
+      const createTimer = setTimeout(
+        () => createController.abort(),
+        mode === "consumer" && outfit.length === 2 ? 180_000 : 60_000,
+      );
       let res: Response;
       try {
         res = await fetch("/api/tryon", {
@@ -383,11 +648,13 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
       }
 
       setAnnouncement(
-        "Generating your virtual try-on. This usually takes 20–30 seconds. We'll let you know when it's ready.",
+        mode === "consumer" && outfit.length === 2
+          ? "Applying your outfit (2 pieces). This usually takes a little longer — we'll let you know when it's ready."
+          : "Generating your virtual try-on. This usually takes 20–30 seconds. We'll let you know when it's ready.",
       );
 
-      const deadline = Date.now() + 150_000;
-      while (Date.now() < deadline) {
+      const deadline = deadlineFromNow(150_000);
+      while (nowMs() < deadline) {
         await sleep(3000);
         if (isStale()) return;
         const pollController = new AbortController();
@@ -416,10 +683,23 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
           setResultBlurred(true);
           setTimeout(() => setResultBlurred(false), 120);
           setPhase("success");
+          // Motor-impairment profile: land straight on the finished look.
+          setViewMode(loadStoredSettings().motor ? "after" : "compare");
           const what =
             mode === "retailer"
               ? retailerTitle.trim() || "your garment"
-              : selectedGarment.name;
+              : outfitLabel;
+          const historyId = newRequestId();
+          const modelLabel =
+            personSource === "demo" ? selectedModel.caption : "Your photo";
+          const newResultUrl = poll.resultUrl;
+          setHistoryItems((prev) =>
+            [
+              { id: historyId, resultUrl: newResultUrl, garmentLabel: what, modelLabel },
+              ...prev.filter((item) => item.resultUrl !== newResultUrl),
+            ].slice(0, 8),
+          );
+          setActiveHistoryId(historyId);
           setAnnouncement(
             `Your preview is ready: ${what}, shown on the seated photo. Generated with AI. Use the comparison slider or press Listen for the full description.`,
           );
@@ -428,7 +708,7 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
         if (poll.status === "failed") {
           throw new Error(
             poll.message ??
-              "Clothsy couldn't generate that preview from these photos. Try a clearer front-facing photo — failed previews aren't charged.",
+              "We couldn't generate that preview from these photos. Try a clearer front-facing photo — failed previews aren't charged.",
           );
         }
       }
@@ -441,11 +721,13 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
       setPhase("error");
       setErrorMessage(message);
       setToastDismissed(null);
+      setToastClosing(false);
       setAnnouncement("");
     }
   }
 
-  const canvasMaxWidth = sidebarOpen ? "max-w-xl" : "max-w-2xl";
+  const canvasMaxWidth =
+    sidebarOpen ? "max-w-[40rem]" : "max-w-3xl";
   const working = phase === "working";
   const showToast =
     phase === "error" && errorMessage !== null && toastDismissed !== errorMessage;
@@ -454,10 +736,33 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
     : (prerequisiteProblem() ??
       "Ready when you are — about 20–30 seconds. Failed previews aren't charged.");
 
+  const closeToast = useCallback(() => {
+    if (!errorMessage) return;
+    setToastClosing(true);
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(
+      () => setToastDismissed(errorMessage),
+      reduced ? 0 : 300,
+    );
+  }, [errorMessage]);
+
+  // Auto-dismiss error toasts after ~4.5s (fade starts at 4.2s); timers are
+  // cleaned up whenever the toast changes or the studio unmounts.
+  useEffect(() => {
+    if (!showToast || !errorMessage) return;
+    const t = window.setTimeout(closeToast, 4200);
+    return () => window.clearTimeout(t);
+  }, [showToast, errorMessage, closeToast]);
+
+  useEffect(() => () => window.clearTimeout(toastTimerRef.current), []);
+
   const afterAlt =
     mode === "retailer"
       ? `Generated with AI: a demo model wearing ${retailerTitle.trim() || "the uploaded garment"}`
-      : `Generated with AI: you wearing the ${selectedGarment.name} in ${selectedGarment.colourName}`;
+      : outfit.length === 2
+        ? `Generated with AI: you wearing the ${outfit[0].name} with the ${outfit[1].name}`
+        : `Generated with AI: you wearing the ${outfit[0]?.name ?? "the garment"} in ${outfit[0]?.colourName ?? ""}`;
 
   return (
     <>
@@ -468,22 +773,25 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
             Try-on studio
           </h2>
 
-          <div
-            className={`flex flex-col gap-6 transition-[gap] duration-300 ease-in-out motion-reduce:transition-none lg:flex-row ${
-              sidebarOpen ? "lg:gap-8" : "lg:gap-0"
-            }`}
-          >
+          <div className="flex flex-col lg:flex-row">
+            {sidebarOpen && (
+              <button
+                type="button"
+                aria-label="Close controls"
+                onClick={closeSidebar}
+                className="fixed inset-0 z-40 bg-ink/40 lg:hidden"
+              />
+            )}
             <aside
               id="studio-controls"
               aria-label="Studio controls"
-              inert={!sidebarOpen}
-              className={`w-full shrink-0 overflow-hidden transition-[width,opacity] duration-300 ease-in-out motion-reduce:transition-none ${
-                sidebarOpen
-                  ? "lg:w-[380px] lg:opacity-100"
-                  : "hidden lg:block lg:w-0 lg:opacity-0 lg:pointer-events-none"
+              className={`fixed inset-y-0 left-0 z-50 flex w-[85vw] max-w-[340px] shrink-0 -translate-x-full flex-col overflow-hidden border-r border-soft bg-paper shadow-2xl transition-transform duration-300 ease-in-out motion-reduce:transition-none lg:sticky lg:top-16 lg:z-10 lg:h-[calc(100dvh-4rem)] lg:max-w-none lg:translate-x-0 lg:shadow-none lg:transition-[width] ${
+                sidebarOpen ? "translate-x-0 lg:w-[340px]" : "lg:w-16"
               }`}
             >
-              <div className="w-full space-y-6 lg:w-[380px]">
+              <div
+                className={`${sidebarOpen ? "block" : "hidden"} h-full w-full space-y-6 overflow-y-auto px-4 pb-24 pt-4 lg:w-[340px]`}
+              >
                 <div className="flex justify-end">
                   <button
                     ref={hideControlsRef}
@@ -491,7 +799,7 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
                     onClick={closeSidebar}
                     aria-expanded={sidebarOpen}
                     aria-controls="studio-controls"
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-inputline bg-white px-3 py-1.5 text-sm font-bold shadow-[0_1px_3px_rgba(25,20,16,0.06)] transition-colors duration-150 hover:bg-stone"
+                    className="inline-flex items-center justify-center rounded-lg border border-inputline bg-white px-2.5 py-2 font-bold shadow-[0_1px_3px_rgba(25,20,16,0.06)] transition-colors duration-150 hover:bg-stone"
                   >
                     <svg
                       aria-hidden="true"
@@ -503,9 +811,10 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
                       strokeLinecap="round"
                       strokeLinejoin="round"
                     >
-                      <path d="m15 18-6-6 6-6" />
+                      <path d="m11 7-5 5 5 5" />
+                      <path d="m18 7-5 5 5 5" />
                     </svg>
-                    Hide controls
+                    <span className="sr-only">Hide controls</span>
                   </button>
                 </div>
 
@@ -519,38 +828,146 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
                     resetAttempt();
                   }}
                 />
-              {mode === "retailer" ? (
-                <RetailerGarment
-                  file={retailerFile}
-                  onFileChange={handleRetailerFile}
-                  title={retailerTitle}
-                  onTitleChange={(title) => {
-                    setRetailerTitle(title);
-                    resetAttempt();
-                  }}
-                  previewUrl={retailerPreview}
-                />
-              ) : (
-                <SelectedGarment
-                  garment={selectedGarment}
-                  garments={GARMENTS}
-                  onChange={(id) => {
-                    setGarmentId(id);
-                    resetAttempt();
-                    const next = GARMENTS.find((g) => g.id === id);
-                    if (next) {
-                      setAnnouncement(
-                        `${next.name} selected. Press See it on me when you're ready.`,
-                      );
-                    }
-                  }}
-                />
-              )}
-              {mode === "consumer" && <ByokKey />}
+              <section aria-labelledby="recent-previews-heading" className="mt-6">
+                  <h3
+                    id="recent-previews-heading"
+                    tabIndex={-1}
+                    className="font-display text-2xl font-medium"
+                  >
+                    Recent previews
+                  </h3>
+                  {historyItems.length === 0 ? (
+                    <p className="mt-2 text-sm leading-relaxed text-muted">
+                      {mode === "retailer"
+                        ? "Generated garment previews will appear here so you can compare them."
+                        : "Your generated looks will appear here so you can switch back and compare."}
+                    </p>
+                  ) : (
+                    <ul className="mt-3 space-y-2">
+                      {historyItems.map((item) => (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            onClick={() => restoreHistoryItem(item)}
+                            disabled={working}
+                            aria-label={`Show preview: ${item.garmentLabel} on ${item.modelLabel}`}
+                            aria-current={item.id === activeHistoryId ? "true" : undefined}
+                            className={`flex w-full items-center gap-2.5 rounded-lg border bg-white p-1.5 text-left shadow-sm transition-colors duration-150 hover:border-[#6B5E3F] disabled:cursor-not-allowed disabled:opacity-60 ${
+                              item.id === activeHistoryId
+                                ? "border-[#6B5E3F] ring-2 ring-[#6B5E3F]"
+                                : "border-[#E5E0D8]"
+                            }`}
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={item.resultUrl}
+                              alt=""
+                              className="h-11 w-9 shrink-0 rounded border border-[#E5E0D8] object-cover"
+                            />
+                            <span className="min-w-0">
+                              <span className="block truncate text-sm font-bold text-ink">
+                                {item.garmentLabel}
+                              </span>
+                              <span className="block truncate text-xs text-muted">
+                                {item.modelLabel}
+                              </span>
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+              </section>
+              </div>
+
+              {/* Collapsed icon rail (desktop): expand + jump to a step */}
+              <div
+                className={`h-full w-16 flex-col items-center gap-2 px-2 py-3 ${
+                  sidebarOpen ? "hidden" : "hidden lg:flex"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={openSidebar}
+                  aria-label="Open controls"
+                  aria-expanded={sidebarOpen}
+                  aria-controls="studio-controls"
+                  title="Open controls"
+                  className="flex h-11 w-11 items-center justify-center rounded-lg text-ink transition-colors duration-150 hover:bg-stone"
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    className="h-5 w-5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="m6 7 5 5-5 5" />
+                    <path d="m13 7 5 5-5 5" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => jumpToStep(1)}
+                  aria-label="Open controls at step 1, who is trying it on"
+                  title="Person"
+                  className="flex h-11 w-11 items-center justify-center rounded-lg text-ink transition-colors duration-150 hover:bg-stone"
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    className="h-5 w-5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <circle cx="12" cy="8" r="3.5" />
+                    <path d="M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" />
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => jumpToStep(2)}
+                  aria-label={
+                    mode === "retailer"
+                      ? "Open controls at step 2, your garment"
+                      : "Open controls at recent previews"
+                  }
+                  title={mode === "retailer" ? "Garment" : "Recent previews"}
+                  className="flex h-11 w-11 items-center justify-center rounded-lg text-ink transition-colors duration-150 hover:bg-stone"
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    className="h-5 w-5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    {mode === "retailer" ? (
+                      <path d="M9 4 4 7l2 4 2-1v10h8V10l2 1 2-4-5-3a3 3 0 0 1-6 0Z" />
+                    ) : (
+                      <>
+                        <path d="M3 12a9 9 0 1 0 2.6-6.4L3 8" />
+                        <path d="M3 3v5h5" />
+                        <path d="M12 7v5l3 2" />
+                      </>
+                    )}
+                  </svg>
+                </button>
+                <div aria-hidden="true" className="flex-1" />
               </div>
             </aside>
 
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 px-4 pb-6 pt-5 sm:px-6 lg:px-10 lg:pb-8 lg:pt-5">
+              {header}
               <div className="flex items-center gap-3">
                 {!sidebarOpen && (
                   <button
@@ -582,16 +999,21 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
                   tabIndex={-1}
                   className="font-display text-2xl font-medium focus:outline-none"
                 >
-                  3 · Your preview
+                  Your preview
                 </h3>
               </div>
 
-              <p aria-live="polite" aria-atomic="true" className="mt-3 font-bold">
+              <p aria-live="polite" aria-atomic="true" className={`mt-3 font-bold${mode === "retailer" ? " leading-relaxed" : ""}`}>
                 {announcement}
               </p>
+              <div className="flex flex-wrap items-start gap-6 lg:gap-8">
               <div
-                className={`mx-auto mt-4 w-full transition-[max-width] duration-300 ease-in-out motion-reduce:transition-none ${canvasMaxWidth}`}
+                className={`w-full min-w-0 transition-[max-width] duration-300 ease-in-out motion-reduce:transition-none ${canvasMaxWidth}`}
               >
+              <div
+                className={`mt-4 w-full transition-[max-width] duration-300 ease-in-out motion-reduce:transition-none ${canvasMaxWidth}`}
+              >
+                
                 {mode === "consumer" && (
                   <input
                     ref={personInputRef}
@@ -604,29 +1026,91 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
                     className="peer sr-only"
                   />
                 )}
+                {mode === "retailer" && (
+                  <input
+                    ref={retailerModelInputRef}
+                    id="retailer-model-photo"
+                    type="file"
+                    accept="image/jpeg,image/png"
+                    aria-label="Upload your own model photo, JPEG or PNG"
+                    aria-describedby="retailer-model-photo-hint"
+                    onChange={(e) => handlePersonFile(e.target.files?.[0] ?? null)}
+                    className="peer sr-only"
+                  />
+                )}
                 {working ? (
-                  <div className="relative aspect-[3/4] w-full overflow-hidden rounded-xl border border-soft bg-stone shadow-sm">
+                  <div className="relative flex h-[380px] max-h-[55vh] w-full items-center justify-center overflow-hidden rounded-xl border border-soft bg-[#F4F1EA] shadow-sm sm:h-[520px]">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={beforeSrc} alt="" className="absolute inset-0 h-full w-full scale-105 object-cover object-top blur-md" />
+                    <img src={beforeSrc} alt="" className="absolute inset-0 h-full w-full scale-105 object-contain blur-md" />
                     <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-r from-transparent via-white/25 to-transparent motion-safe:animate-pulse" />
                     <span className="absolute bottom-3 left-3 rounded-md bg-paper/95 px-3 py-1.5 font-bold shadow-sm">
-                      Generating your virtual try-on…
+                      {mode === "consumer" && outfit.length === 2
+                        ? "Applying your outfit (2 pieces)…"
+                        : "Generating your virtual try-on…"}
                     </span>
                   </div>
                 ) : resultUrl ? (
                   <div className="relative">
+                    <div className="relative flex h-[380px] max-h-[55vh] w-full items-center justify-center overflow-hidden rounded-xl border border-soft bg-[#F4F1EA] shadow-sm sm:h-[520px]">
+                      <div
+                        key={resultUrl}
+                        className={`h-full w-full transition-[filter] duration-700 ease-out ${
+                          resultBlurred ? "blur-md" : "blur-0"
+                        }`}
+                      >
+                        <BeforeAfter
+                          beforeSrc={beforeSrc}
+                          beforeAlt={beforeAlt}
+                          afterSrc={resultUrl}
+                          afterAlt={afterAlt}
+                          lockedSplit={
+                            viewMode === "before" ? 100 : viewMode === "after" ? 0 : undefined
+                          }
+                          fit="contain"
+                          frameClassName="h-full w-full"
+                        />
+                      </div>
+                      <button
+                        ref={expandBtnRef}
+                        type="button"
+                        onClick={() => setLightboxOpen(true)}
+                        aria-label="View full-size preview"
+                        className="absolute bottom-3 right-3 z-20 grid h-10 w-10 place-items-center rounded-full bg-paper/95 text-ink shadow-sm transition-colors duration-150 hover:bg-paper focus-visible:outline focus-visible:outline-3 focus-visible:outline-accent focus-visible:outline-offset-2"
+                      >
+                        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M15 3h6v6" />
+                          <path d="m21 3-7 7" />
+                          <path d="m9 21-6-6" />
+                          <path d="M3 15v6h6" />
+                        </svg>
+                      </button>
+                    </div>
                     <div
-                      key={resultUrl}
-                      className={`transition-[filter] duration-700 ease-out ${
-                        resultBlurred ? "blur-md" : "blur-0"
-                      }`}
+                      role="group"
+                      aria-label="Preview view"
+                      className="mt-3 flex w-fit max-w-full rounded-full border border-soft bg-white p-1 shadow-sm"
                     >
-                      <BeforeAfter
-                        beforeSrc={beforeSrc}
-                        beforeAlt={beforeAlt}
-                        afterSrc={resultUrl}
-                        afterAlt={afterAlt}
-                      />
+                      {(
+                        [
+                          ["before", "Before"],
+                          ["compare", "Compare"],
+                          ["after", "After"],
+                        ] as const
+                      ).map(([value, label]) => (
+                        <button
+                          key={value}
+                          type="button"
+                          aria-pressed={viewMode === value}
+                          onClick={() => setViewMode(value)}
+                          className={`rounded-full px-4 py-1.5 font-bold transition-colors duration-150 focus-visible:outline focus-visible:outline-3 focus-visible:outline-accent focus-visible:outline-offset-2 ${
+                            viewMode === value
+                              ? "bg-ink text-paper"
+                              : "text-ink hover:text-accent-deep"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
                     </div>
                     {mode === "consumer" && (
                       <button
@@ -644,14 +1128,14 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
                     onDragOver={handleCanvasDragOver}
                     onDragLeave={handleCanvasDragLeave}
                     onDrop={handleCanvasDrop}
-                    className={`relative aspect-[3/4] w-full overflow-hidden rounded-xl border border-soft bg-stone shadow-sm ${
-                      canvasDrag && mode === "consumer"
+                    className={`relative flex h-[380px] max-h-[55vh] w-full items-center justify-center overflow-hidden rounded-xl border border-soft bg-[#F4F1EA] shadow-sm sm:h-[520px] ${
+                      canvasDrag
                         ? "ring-2 ring-accent ring-offset-2"
                         : ""
                     }`}
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={beforeSrc} alt={beforeAlt} className="absolute inset-0 h-full w-full object-cover object-top" />
+                    <img src={beforeSrc} alt={beforeAlt} className="absolute inset-0 h-full w-full object-contain" />
                     <span className="absolute bottom-3 left-3 rounded-md bg-paper/95 px-3 py-1.5 font-bold shadow-sm">
                       {mode === "retailer"
                         ? "Your garment preview will appear here"
@@ -667,31 +1151,50 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
                         Change photo
                       </button>
                     )}
+                    {mode === "retailer" && (
+                      <button
+                        type="button"
+                        onClick={() => retailerModelInputRef.current?.click()}
+                        aria-label="Upload your own model photo"
+                        className="absolute bottom-3 right-3 z-20 rounded-md bg-paper/95 px-3 py-1.5 text-sm font-bold shadow-sm transition-colors duration-150 hover:bg-paper"
+                      >
+                        Upload your own model photo
+                      </button>
+                    )}
                     {/* AI labelling lives in the footer and the caption below the studio */}
                   </div>
                 ) : (
                   <label
-                    htmlFor="person-photo"
+                    htmlFor={mode === "retailer" ? "retailer-model-photo" : "person-photo"}
                     onDragOver={handleCanvasDragOver}
                     onDragLeave={handleCanvasDragLeave}
                     onDrop={handleCanvasDrop}
-                    className={`flex aspect-[3/4] w-full cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center shadow-sm transition-colors duration-150 peer-focus-visible:outline peer-focus-visible:outline-3 peer-focus-visible:outline-accent peer-focus-visible:outline-offset-2 ${
+                    className={`flex h-[380px] max-h-[55vh] w-full cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center shadow-sm transition-colors duration-150 peer-focus-visible:outline peer-focus-visible:outline-3 peer-focus-visible:outline-accent peer-focus-visible:outline-offset-2 sm:h-[520px] ${
                       canvasDrag
                         ? "border-accent bg-stone"
-                        : "border-inputline bg-stone/60 hover:border-accent/60"
+                        : mode === "retailer"
+                          ? "border-[#D6CFC2] bg-[#F4F1EA] hover:border-[#6B5E3F]"
+                          : "border-inputline bg-stone/60 hover:border-accent/60"
                     }`}
                   >
                     <span className="font-display text-2xl font-medium leading-tight">
-                      Upload your photo
+                      {mode === "retailer" ? "Upload a model photo" : "Upload your photo"}
                     </span>
                     <span
-                      id="person-photo-hint"
-                      className="mt-2 max-w-xs text-base text-muted"
+                      id={mode === "retailer" ? "retailer-model-photo-hint" : "person-photo-hint"}
+                      className="mt-2 max-w-xs text-base leading-relaxed text-muted"
                     >
-                      Adults only, please. JPEG or PNG — seated is perfect, and a
-                      clear front-facing photo works best. You can also drop it here.
+                      {mode === "retailer"
+                        ? "Adults only, please. JPEG or PNG. Seated is perfect, and a clear front-facing photo works best. You can also drop it here."
+                        : "Adults only, please. JPEG or PNG — seated is perfect, and a clear front-facing photo works best. You can also drop it here."}
                     </span>
-                    <span className="mt-4 inline-block rounded-lg bg-ink px-4 py-2 font-bold text-paper">
+                    <span
+                      className={
+                        mode === "retailer"
+                          ? "mt-4 inline-block rounded-lg bg-[#1A1817] px-5 py-2.5 font-bold text-white"
+                          : "mt-4 inline-block rounded-lg bg-ink px-4 py-2 font-bold text-paper"
+                      }
+                    >
                       Choose a photo
                     </span>
                     <span className="mt-3 text-sm text-muted">or pick a demo model</span>
@@ -700,7 +1203,7 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
               </div>
 
               <div
-                className={`mx-auto mt-5 flex w-full gap-3 transition-[max-width] duration-300 ease-in-out motion-reduce:transition-none ${canvasMaxWidth}`}
+                className={`mt-5 flex w-full gap-3 transition-[max-width] duration-300 ease-in-out motion-reduce:transition-none ${canvasMaxWidth}`}
               >
                 <button
                   type="button"
@@ -715,15 +1218,11 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
                       ? "Preview this garment"
                       : "See it on me"}
                 </button>
-                {resultUrl && !working && (
+                {mode === "retailer" && resultUrl && !working && (
                   <button
                     type="button"
                     onClick={() => void downloadResult()}
-                    aria-label={
-                      mode === "retailer"
-                        ? "Download this preview"
-                        : `Download this look: ${selectedGarment.name}`
-                    }
+                    aria-label="Download this preview"
                     className="shrink-0 rounded-lg border border-inputline bg-white px-4 py-4 font-bold text-ink shadow-sm transition-colors duration-150 hover:bg-stone"
                   >
                     Download look
@@ -732,36 +1231,190 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
               </div>
               <p
                 id="try-on-hint"
-                className={`mx-auto mt-2 text-base transition-[max-width] duration-300 ease-in-out motion-reduce:transition-none ${canvasMaxWidth}`}
+                className={`mt-2 text-base transition-[max-width] duration-300 ease-in-out motion-reduce:transition-none ${canvasMaxWidth}`}
               >
                 {tryHint}
               </p>
+
+              {mode === "consumer" && (
+                <>
+                  <p className="mt-4 text-sm text-muted">
+                    Preview images in this studio are generated with AI. Consent is asked once,
+                    on this device, before your first live try-on.
+                  </p>
+                  {consentGiven && (
+                    <button
+                      type="button"
+                      onClick={handleResetConsent}
+                      className="mt-2 font-bold underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline"
+                    >
+                      Reset my consent choices
+                    </button>
+                  )}
+                </>
+              )}
+              </div>
+
+              {mode === "retailer" && (
+                <aside
+                  aria-label="Your garment, audio description and privacy"
+                  className="flex w-80 max-w-full shrink-0 flex-col gap-4"
+                >
+                  <RetailerGarment
+                    file={retailerFile}
+                    onFileChange={handleRetailerFile}
+                    title={retailerTitle}
+                    onTitleChange={(title) => {
+                      setRetailerTitle(title);
+                      resetAttempt();
+                    }}
+                    previewUrl={retailerPreview}
+                  />
+                  <AudioStylist
+                    key={speechScript}
+                    script={speechScript}
+                    garmentName="garment preview"
+                  />
+                  <div>
+                    <p className="text-sm text-muted">
+                      Preview images in this studio are generated with AI. Consent is asked once,
+                      on this device, before your first live try-on.
+                    </p>
+                    {consentGiven && (
+                      <button
+                        type="button"
+                        onClick={handleResetConsent}
+                        className="mt-2 font-bold underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline"
+                      >
+                        Reset my consent choices
+                      </button>
+                    )}
+                  </div>
+                </aside>
+              )}
+
+              {mode === "consumer" && (
+                <aside
+                  aria-labelledby="outfit-heading"
+                  className="h-fit w-80 max-w-full shrink-0 rounded-xl border border-soft bg-white p-4 shadow-[0_1px_3px_rgba(25,20,16,0.06)]"
+                >
+                  <h3 id="outfit-heading" className="font-display text-xl font-medium">
+                    Your outfit
+                  </h3>
+
+                  <div className="mt-3 space-y-3">
+                    {fullGarment ? (
+                      slotCard("full", fullGarment)
+                    ) : (
+                      <>
+                        {topGarment ? slotCard("top", topGarment) : addSlotPrompt("top")}
+                        {bottomGarment
+                          ? slotCard("bottom", bottomGarment)
+                          : addSlotPrompt("bottom")}
+                      </>
+                    )}
+                  </div>
+
+                  <div className="mt-4 border-t border-soft pt-3">
+                    <p className="flex items-baseline justify-between">
+                      <span className="text-sm font-bold text-muted">Total</span>
+                      <span className="text-lg font-bold">
+                        {formatPrice(outfitTotal, currency, lang)}
+                      </span>
+                    </p>
+                    {outfitTags.length > 0 && (
+                      <ul aria-label="Fit tags" className="mt-2 flex flex-wrap gap-1.5">
+                        {outfitTags.map((tag) => (
+                          <li
+                            key={tag}
+                            className="rounded bg-stone px-2 py-0.5 text-xs font-bold text-ink"
+                          >
+                            {tag}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {outfit.length === 0 && (
+                      <p className="mt-1 text-sm text-muted">
+                        Add a top, a bottom, or a dress to build your look.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="mt-4">
+                    <AudioStylist
+                      key={speechScript}
+                      script={speechScript}
+                      garmentName={outfitLabel || "your outfit"}
+                    />
+                  </div>
+
+                  <div className="mt-4 flex gap-2 border-t border-soft pt-3">
+                    <button
+                      type="button"
+                      onClick={() => void downloadResult()}
+                      disabled={!resultUrl || working}
+                      aria-label={
+                        outfit.length
+                          ? `Download this look: ${outfitLabel}`
+                          : "Download this look"
+                      }
+                      className="flex-1 rounded-lg border border-inputline bg-white px-3 py-2.5 text-sm font-bold text-ink shadow-sm transition-colors duration-150 hover:bg-stone disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Download look
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleOutfitSaved}
+                      disabled={outfit.length === 0}
+                      aria-pressed={outfitSaved}
+                      aria-label={
+                        outfitSaved
+                          ? "Remove outfit from saved looks"
+                          : "Save this outfit to saved looks"
+                      }
+                      className={`flex-1 rounded-lg px-3 py-2.5 text-sm font-bold shadow-sm transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${
+                        outfitSaved
+                          ? "bg-accent text-white hover:bg-accent-deep"
+                          : "border border-inputline bg-white text-ink hover:bg-stone"
+                      }`}
+                    >
+                      {outfitSaved ? "Outfit saved" : "Save outfit"}
+                    </button>
+                  </div>
+                </aside>
+              )}
             </div>
-
           </div>
-
-          <div className="mt-10">
-            <AudioStylist
-              key={speechScript}
-              script={speechScript}
-              garmentName={mode === "retailer" ? "garment preview" : selectedGarment.name}
-            />
-          </div>
-
-          <p className="mt-4 text-sm text-muted">
-            Preview images in this studio are generated with AI. Consent is asked once,
-            on this device, before your first live try-on.
-          </p>
-          {consentGiven && (
-            <button
-              type="button"
-              onClick={handleResetConsent}
-              className="mt-2 font-bold underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline"
-            >
-              Reset my consent choices
-            </button>
-          )}
+        </div>
         </section>
+
+      {lightboxOpen && resultUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Full-size preview"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-ink/85 p-4 sm:p-8"
+          onClick={closeLightbox}
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={resultUrl}
+            alt={afterAlt}
+            className="max-h-full max-w-full rounded-xl object-contain shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
+          <button
+            type="button"
+            autoFocus
+            onClick={closeLightbox}
+            aria-label="Close full-size preview"
+            className="absolute right-4 top-4 grid h-11 w-11 place-items-center rounded-full bg-paper text-2xl font-bold leading-none text-ink shadow-lg transition-colors duration-150 hover:bg-white focus-visible:outline focus-visible:outline-3 focus-visible:outline-accent focus-visible:outline-offset-2"
+          >
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
+      )}
 
       {showToast && errorMessage && (
         <div
@@ -769,7 +1422,9 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
           aria-live="assertive"
           className="fixed bottom-20 left-4 right-4 z-50 sm:left-auto sm:w-96"
         >
-          <div className="flex items-start gap-3 rounded-xl border border-accent-deep/40 bg-white p-4 shadow-lg">
+          <div
+            className={`flex items-start gap-3 rounded-xl border border-accent-deep/40 bg-white p-4 shadow-lg transition-opacity duration-300 motion-reduce:transition-none ${toastClosing ? "opacity-0" : "opacity-100"}`}
+          >
             <svg
               aria-hidden="true"
               viewBox="0 0 24 24"
@@ -787,7 +1442,7 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
             <p className="flex-1 font-bold text-accent-deep">{errorMessage}</p>
             <button
               type="button"
-              onClick={() => setToastDismissed(errorMessage)}
+              onClick={closeToast}
               aria-label="Dismiss error"
               className="shrink-0 rounded-md p-1 text-accent-deep transition-colors duration-150 hover:bg-stone"
             >
@@ -808,6 +1463,15 @@ export default function Studio({ fixedMode, initialGarmentId }: StudioProps) {
           </div>
         </div>
       )}
+
+      <GarmentPicker
+        target={picker?.target ?? null}
+        garments={GARMENTS}
+        selectedIds={{ top: topId, bottom: bottomId, full: fullId }}
+        onPick={applyOutfitPick}
+        onRemove={removeFromSlot}
+        onClose={closePicker}
+      />
 
       <ConsentNotice
         open={consentOpen}

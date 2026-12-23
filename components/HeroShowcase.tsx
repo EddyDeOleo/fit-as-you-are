@@ -98,7 +98,7 @@ export default function HeroShowcase() {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [manual, setManual] = useState(false);
-  const leavingImgRef = useRef<HTMLImageElement>(null);
+  const leavingImgRef = useRef<HTMLDivElement>(null);
   const thumbLeavingRef = useRef<HTMLImageElement>(null);
 
   const reducedMotion = useSyncExternalStore(
@@ -165,9 +165,9 @@ export default function HeroShowcase() {
   const hasAfter = afterReady[index];
 
   return (
-    <div className="mx-auto w-full max-w-[22rem] lg:max-w-[24rem]">
+    <div className="w-full max-w-full sm:w-fit">
       <div
-        className="relative"
+        className="relative aspect-[4/5] w-full max-w-full overflow-hidden rounded-2xl sm:h-[520px] sm:w-auto lg:h-[calc(100dvh-140px)] lg:max-h-[650px]"
         onMouseEnter={() => setHovered(true)}
         onMouseLeave={() => setHovered(false)}
         onFocus={() => setFocused(true)}
@@ -182,6 +182,7 @@ export default function HeroShowcase() {
           key={`${slide.id}-${activation}`}
           sweep
           showHint={false}
+          frameClassName="h-full"
           beforeSrc={slide.beforeSrc}
           beforeAlt={slide.beforeAlt}
           afterSrc={hasAfter ? slide.afterSrc : slide.beforeSrc}
@@ -189,15 +190,15 @@ export default function HeroShowcase() {
         />
 
         {leaving && (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
+          <div
             key={leaving.key}
             ref={leavingImgRef}
-            src={leaving.hasAfter ? leaving.slide.afterSrc : leaving.slide.beforeSrc}
-            alt=""
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-10 h-full w-full rounded-xl object-cover object-top"
-          />
+            className="pointer-events-none absolute inset-0 z-10"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={leaving.hasAfter ? leaving.slide.afterSrc : leaving.slide.beforeSrc} alt="" className="absolute inset-0 h-full w-full object-cover object-center" draggable={false} />
+          </div>
         )}
 
         {/* Floating garment thumbnail: cross-fades with the active slide's
@@ -205,7 +206,7 @@ export default function HeroShowcase() {
             of catalog selection. */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -bottom-6 left-6 z-30 aspect-[3/4] w-28 overflow-hidden rounded-xl border-4 border-paper bg-stone shadow-md sm:w-36"
+          className="pointer-events-none absolute bottom-4 left-4 z-30 aspect-[3/4] w-28 overflow-hidden rounded-xl border-4 border-paper bg-stone shadow-md sm:w-36"
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
@@ -231,7 +232,7 @@ export default function HeroShowcase() {
         {`Showing the ${slide.name.toLowerCase()} wearing the ${slide.garmentName}: demo model ${index + 1} of ${SLIDES.length}`}
       </p>
 
-      <div aria-hidden="true" className="mt-4 flex justify-center gap-1.5">
+      <div aria-hidden="true" className="mt-3 flex justify-center gap-1.5">
         {SLIDES.map((item, i) => (
           <span
             key={item.id}

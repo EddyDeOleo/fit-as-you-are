@@ -20,9 +20,12 @@ const atkinson = Atkinson_Hyperlegible({
 });
 
 export const metadata: Metadata = {
-  title: "FitAsYouAre — See it on you, as you are",
+  title: "FitAsYouAre. — Style that fits you.",
   description:
     "Inclusive virtual try-on for wheelchair users, people with prosthetics or limited mobility, and blind and low-vision shoppers.",
+  icons: {
+    icon: "/faya-favicon.png",
+  },
 };
 
 export default function RootLayout({

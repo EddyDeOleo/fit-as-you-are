@@ -19,6 +19,9 @@ type SpeechPhase = "idle" | "playing" | "paused";
 export default function AudioStylist({ script, garmentName }: AudioStylistProps) {
   const [phase, setPhase] = useState<SpeechPhase>("idle");
   const [supported] = useState(() => speechSupported());
+  // Transcript collapsed by default so Download/Save stay above the fold;
+  // auto-open when speech is unavailable (the text is the only access then).
+  const [descOpen, setDescOpen] = useState(() => !speechSupported());
 
   useEffect(() => {
     return () => stopSpeech();
@@ -59,7 +62,7 @@ export default function AudioStylist({ script, garmentName }: AudioStylistProps)
   return (
     <section
       aria-labelledby="audio-stylist-heading"
-      className="on-dark rounded-xl bg-ink px-5 py-5 text-paper shadow-sm sm:px-7 sm:py-6"
+      className="rounded-xl border border-[#E5E0D8] bg-[#F4F1EA] px-5 py-4 text-[#1A1817] shadow-sm sm:px-7 sm:py-4"
     >
       <div className="flex flex-wrap items-center gap-4">
         <button
@@ -68,16 +71,16 @@ export default function AudioStylist({ script, garmentName }: AudioStylistProps)
           disabled={!supported}
           aria-label={playLabel}
           aria-describedby={!supported ? "audio-unsupported" : undefined}
-          className="grid h-13 w-13 shrink-0 place-items-center rounded-full bg-accent-bright text-xl font-bold text-ink shadow-sm transition-colors duration-150 hover:bg-paper disabled:cursor-not-allowed disabled:opacity-60"
+          className="grid h-13 w-13 shrink-0 place-items-center rounded-full bg-[#6B5E3F] text-xl font-bold text-white shadow-sm transition-colors duration-150 hover:bg-[#544A31] disabled:cursor-not-allowed disabled:opacity-60"
         >
           <span aria-hidden="true">{phase === "playing" ? "❚❚" : "▶"}</span>
         </button>
 
         <div className="min-w-40 flex-1">
-          <h2 id="audio-stylist-heading" className="font-display text-2xl font-medium leading-tight">
+          <h2 id="audio-stylist-heading" className="font-display text-2xl font-medium leading-tight text-[#1A1817]">
             Audio Stylist
           </h2>
-          <p aria-live="polite" className="font-bold text-accent-bright">
+          <p aria-live="polite" className="font-bold text-[#6B655D]">
             {phase === "playing"
               ? `Playing the ${garmentName} description`
               : phase === "paused"
@@ -93,7 +96,7 @@ export default function AudioStylist({ script, garmentName }: AudioStylistProps)
               onClick={handleListen}
               disabled={!supported}
               aria-describedby={!supported ? "audio-unsupported" : undefined}
-              className="rounded-lg bg-paper px-5 py-2.5 font-bold text-ink transition-colors duration-150 hover:bg-accent-bright disabled:cursor-not-allowed disabled:opacity-60"
+              className="rounded-lg bg-[#6B5E3F] px-5 py-2.5 font-bold text-white transition-colors duration-150 hover:bg-[#544A31] disabled:cursor-not-allowed disabled:opacity-60"
             >
               Listen
             </button>
@@ -102,14 +105,14 @@ export default function AudioStylist({ script, garmentName }: AudioStylistProps)
               <button
                 type="button"
                 onClick={handlePlayPause}
-                className="rounded-lg bg-paper px-5 py-2.5 font-bold text-ink transition-colors duration-150 hover:bg-accent-bright"
+                className="rounded-lg bg-[#6B5E3F] px-5 py-2.5 font-bold text-white transition-colors duration-150 hover:bg-[#544A31]"
               >
                 {phase === "playing" ? "Pause" : "Resume"}
               </button>
               <button
                 type="button"
                 onClick={handleStop}
-                className="rounded-lg border border-paper/40 px-5 py-2.5 font-bold transition-colors duration-150 hover:bg-paper hover:text-ink"
+                className="rounded-lg border border-[#6B655D]/50 px-5 py-2.5 font-bold text-[#1A1817] transition-colors duration-150 hover:border-[#6B5E3F] hover:bg-white"
               >
                 Stop
               </button>
@@ -124,9 +127,22 @@ export default function AudioStylist({ script, garmentName }: AudioStylistProps)
         </p>
       )}
 
-      <div className="mt-5 rounded bg-paper/10 p-4 sm:p-5">
-        <h3 className="font-bold text-stone-deep">Full description</h3>
-        <p className="mt-1 max-w-4xl text-lg leading-relaxed text-paper">{script}</p>
+      <button
+        type="button"
+        aria-expanded={descOpen}
+        aria-controls="audio-full-description"
+        onClick={() => setDescOpen((v) => !v)}
+        className="mt-3 font-bold text-[#544A31] underline decoration-[#6B5E3F] decoration-2 underline-offset-4 transition-colors duration-150 hover:text-[#6B5E3F] focus-visible:outline focus-visible:outline-3 focus-visible:outline-[#6B5E3F] focus-visible:outline-offset-4"
+      >
+        {descOpen ? "Hide full description" : "Read full description"}
+      </button>
+
+      <div
+        id="audio-full-description"
+        className={descOpen ? "mt-5 rounded-lg border border-[#E5E0D8] bg-white/70 p-4 sm:p-5" : "hidden"}
+      >
+        <h3 className="font-bold text-[#1A1817]">Full description</h3>
+        <p className="mt-1 max-w-4xl text-lg leading-relaxed text-[#45403A]">{script}</p>
       </div>
     </section>
   );

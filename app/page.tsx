@@ -1,88 +1,103 @@
 import Link from "next/link";
 import HeroShowcase from "@/components/HeroShowcase";
-import HowItWorks from "@/components/HowItWorks";
-import ProductCard from "@/components/ProductCard";
+import HeroText from "@/components/HeroText";
+import FeaturedCarousel from "@/components/FeaturedCarousel";
 import { GARMENTS } from "@/lib/catalog";
 
-const FEATURED_IDS = [
-  "rust-linen-shirt",
-  "navy-blazer",
-  "terracotta-wrap-dress",
-  "charcoal-zip-jacket",
-];
-
 export default function HomePage() {
-  const featured = FEATURED_IDS.map(
-    (id) => GARMENTS.find((g) => g.id === id) ?? GARMENTS[0],
-  );
 
   return (
-    <main id="main-content" className="mx-auto w-full max-w-7xl flex-1 px-4 sm:px-6 lg:px-8">
-      <section aria-labelledby="page-heading" className="pb-12 pt-8 sm:pt-10">
-        <div className="grid items-center gap-10 lg:grid-cols-2">
+    <main id="main-content" className="w-full flex-1">
+      <section
+        aria-labelledby="page-heading"
+        className="flex w-full flex-col justify-center py-8 lg:max-h-[800px] lg:min-h-[calc(100dvh-76px)] lg:py-5"
+      >
+        <div className="mx-auto flex w-full max-w-6xl flex-col items-center justify-center gap-10 px-6 lg:flex-row lg:gap-16 lg:px-10">
+          <div className="max-w-lg">
+            <HeroText />
+          </div>
+
           <div>
-            <h1
-              id="page-heading"
-              className="font-display text-5xl font-medium leading-[1.05] tracking-tight sm:text-6xl"
-            >
-              See it on you, <span className="text-accent-deep">as you are</span>
-            </h1>
-            <p className="mt-4 max-w-[36rem] text-xl leading-relaxed text-muted">
-              Adaptive clothing shown on real, seated posture — with every colour,
-              pairing, and fit described out loud for blind and low-vision shoppers.
+            <HeroShowcase />
+          </div>
+        </div>
+      </section>
+
+      <section
+        aria-labelledby="editorial-heading"
+        className="relative overflow-hidden py-16 lg:py-24"
+      >
+        <div className="mx-auto grid w-full max-w-7xl items-center gap-10 px-6 lg:grid-cols-[1fr_minmax(0,34rem)_1fr] lg:gap-8 lg:px-10">
+          <div aria-hidden="true" className="hidden gap-6 lg:flex lg:flex-col">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/editorial/collage-1.jpg"
+              alt=""
+              className="aspect-[4/5] w-full rounded-2xl object-cover"
+            />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/editorial/collage-3.jpg"
+              alt=""
+              className="aspect-[4/5] w-full rounded-2xl object-cover lg:translate-x-10"
+            />
+          </div>
+
+          <div className="text-center">
+            <p className="text-sm font-bold uppercase tracking-[0.22em] text-accent">
+              Our mission
             </p>
-            <ul className="mt-5 flex flex-wrap gap-x-6 gap-y-2 font-bold">
-              {["Seated fit in plain words", "Audio described, with text", "Keyboard first"].map(
-                (item) => (
-                  <li key={item} className="flex items-center gap-2">
-                    <span aria-hidden="true" className="h-2 w-2 rounded-full bg-accent" />
-                    {item}
-                  </li>
-                ),
-              )}
-            </ul>
-            <div className="mt-6 flex flex-wrap items-center gap-5">
+            <h2
+              id="editorial-heading"
+              className="mt-4 font-display text-4xl font-medium leading-tight sm:text-5xl"
+            >
+              Made to be seen
+              <em className="block italic text-accent">on you.</em>
+            </h2>
+            <p className="mx-auto mt-5 max-w-md text-lg leading-relaxed text-muted">
+              FitAsYouAre puts adaptive clothing on real seated bodies first,
+              including wheelchair users, prosthetic wearers, and low-vision
+              shoppers, so you can judge the fit before you buy in our virtual
+              try-on studio.
+            </p>
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-x-6 gap-y-3">
               <Link
-                href="/collection"
+                href="/try-on"
                 className="rounded-lg bg-accent px-6 py-3.5 text-lg font-bold text-white shadow-sm transition-colors duration-150 hover:bg-accent-deep"
               >
-                Shop the collection
+                Try it on <span aria-hidden="true">↗</span>
               </Link>
-              <a
-                href="#how-it-works"
-                className="font-bold underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline"
+              <Link
+                href="/collection"
+                className="font-bold text-ink underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline"
               >
-                How it works
-              </a>
+                Browse the collection <span aria-hidden="true">→</span>
+              </Link>
             </div>
           </div>
 
-          <HeroShowcase />
+          <div aria-hidden="true" className="hidden gap-6 lg:flex lg:flex-col lg:pt-20">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/editorial/collage-2.jpg"
+              alt=""
+              className="aspect-[4/5] w-full rounded-2xl object-cover"
+            />
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/editorial/collage-4.jpg"
+              alt=""
+              className="aspect-[4/5] w-full rounded-2xl object-cover lg:-translate-x-10"
+            />
+          </div>
         </div>
       </section>
 
+      <div className="mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8">
       <section aria-labelledby="featured-heading" className="pb-12">
-        <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-2">
-          <h2 id="featured-heading" className="font-display text-4xl font-medium leading-tight">
-            Featured pieces
-          </h2>
-          <Link
-            href="/collection"
-            className="font-bold underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline"
-          >
-            View all {GARMENTS.length} pieces
-          </Link>
-        </div>
-        <ul className="mt-6 grid grid-cols-2 gap-4 sm:gap-5 lg:grid-cols-4">
-          {featured.map((garment) => (
-            <li key={garment.id}>
-              <ProductCard garment={garment} />
-            </li>
-          ))}
-        </ul>
+        <FeaturedCarousel garments={GARMENTS} />
       </section>
-
-      <HowItWorks />
+      </div>
     </main>
   );
 }

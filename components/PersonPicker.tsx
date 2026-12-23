@@ -40,7 +40,7 @@ function ModelOptions({
                 aria-label={`${model.caption}. ${model.description}`}
                 className="peer sr-only"
               />
-              <span className="block rounded-xl border border-soft bg-white p-1.5 shadow-[0_1px_3px_rgba(25,20,16,0.06)] transition-[border-color,box-shadow] duration-150 peer-checked:border-transparent peer-checked:ring-2 peer-checked:ring-accent peer-focus-visible:outline peer-focus-visible:outline-3 peer-focus-visible:outline-accent peer-focus-visible:outline-offset-2">
+              <span className="block h-full rounded-xl border border-soft bg-white p-1.5 shadow-[0_1px_3px_rgba(25,20,16,0.06)] transition-[border-color,box-shadow] duration-150 peer-checked:border-transparent peer-checked:ring-2 peer-checked:ring-accent peer-focus-visible:outline peer-focus-visible:outline-3 peer-focus-visible:outline-accent peer-focus-visible:outline-offset-2">
                 <span className="relative block">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
@@ -57,7 +57,7 @@ function ModelOptions({
                     </span>
                   )}
                 </span>
-                <span className="mt-1.5 block truncate text-sm font-bold leading-tight sm:text-base">
+                <span className="mt-1.5 block line-clamp-2 break-words text-xs font-bold leading-tight sm:text-sm">
                   {model.caption}
                 </span>
               </span>
@@ -75,7 +75,7 @@ export default function PersonPicker(props: PersonPickerProps) {
   return (
     <fieldset>
       <legend className="font-display text-2xl font-medium">
-        {variant === "retailer" ? "1 · Seen on a demo model" : "1 · Who is trying it on"}
+        {variant === "retailer" ? "Seen on a demo model" : "Who is trying it on"}
       </legend>
 
       {variant === "consumer" && (
@@ -96,7 +96,7 @@ export default function PersonPicker(props: PersonPickerProps) {
 
       {variant === "retailer" && (
         <>
-          <p className="mb-3 mt-1 text-base">
+          <p className="mb-3 mt-1 text-base leading-relaxed">
             Preview on an adult demo model — no studio shoot needed.
           </p>
           <ModelOptions

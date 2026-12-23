@@ -3,6 +3,8 @@ import path from "node:path";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { DEMO_MODELS, GARMENTS } from "@/lib/catalog";
+import type { Garment } from "@/lib/catalog";
+import type { CompletedTryOn } from "clothsy-ai";
 import {
   TryOnNotConfiguredError,
   getClothsy,
@@ -121,9 +123,9 @@ function describeError(error: unknown): NextResponse {
   if (typeof e?.status === "number" && typeof e?.message === "string") {
     const hint =
       e.status === 401
-        ? "Clothsy rejected the API key. Check the server key, or the key you entered, and try again."
+        ? "The try-on service rejected the API key. Check the server key, or the key you entered, and try again."
         : e.status === 429
-          ? "Clothsy is rate-limiting right now. Wait a few seconds and try again."
+          ? "The try-on service is busy right now. Wait a few seconds and try again."
           : e.message;
     return jsonError(hint, e.status >= 400 && e.status < 600 ? e.status : 502);
   }
@@ -207,20 +209,130 @@ export async function POST(request: Request) {
         contentType: garmentFile.type as "image/jpeg" | "image/png",
       });
     } else {
-      const garment = GARMENTS.find((g) => g.id === String(form.get("garmentId") ?? ""));
-      if (!garment) return jsonError("Choose a garment from the catalog.", 400);
-      if (garment.kind === "footwear") {
+      // Outfit building: a single piece in one call, or a top + bottom in
+      // two chained calls server-side (top first, then the bottom on the
+      // intermediate result), returned to the browser as one request.
+      // Image uploads are free; each create spends one credit.
+      let garmentIds: string[] = [];
+      const rawIds = form.get("garmentIds");
+      if (typeof rawIds === "string" && rawIds.trim()) {
+        try {
+          const parsed: unknown = JSON.parse(rawIds);
+          if (!Array.isArray(parsed) || parsed.some((v) => typeof v !== "string")) {
+            throw new Error("invalid garmentIds");
+          }
+          garmentIds = parsed;
+        } catch {
+          return jsonError("Choose a garment from the catalog.", 400);
+        }
+      } else {
+        const single = String(form.get("garmentId") ?? "");
+        if (single) garmentIds = [single];
+      }
+      if (garmentIds.length === 0 || garmentIds.length > 2) {
+        return jsonError("Choose one garment, or a top with a bottom.", 400);
+      }
+      const chosen = garmentIds
+        .map((id) => GARMENTS.find((g) => g.id === id))
+        .filter((g): g is Garment => !!g);
+      if (chosen.length !== garmentIds.length) {
+        return jsonError("Choose a garment from the catalog.", 400);
+      }
+      if (chosen.some((g) => g.kind === "footwear")) {
         return jsonError(
           "Footwear is shown as a style pairing and is not sent to virtual try-on. Choose a garment.",
           400,
         );
       }
-      title = garment.apiTitle;
-      const own = await loadOwnImage(request, garment.imageSrc);
-      garmentUpload = await clothsy.images.upload(own.bytes, {
-        filename: own.filename,
-        contentType: own.contentType,
-      });
+      const slots = chosen.map((g) => g.slot);
+      const comboOk =
+        slots.length === 1 || (slots.includes("top") && slots.includes("bottom"));
+      if (!comboOk) {
+        return jsonError("Choose one top and one bottom, or a single dress.", 400);
+      }
+      if (chosen.length === 2) {
+        // Sequential chaining: the API references ONE garment image per
+        // request (a side-by-side collage is ignored), so apply the top,
+        // wait for its result, then apply the bottom on that image.
+        const [first, second] = chosen;
+        const top = first.slot === "top" ? first : second;
+        const bottom = first.slot === "top" ? second : first;
+
+        const topOwn = await loadOwnImage(request, top.imageSrc);
+        const topUpload = await clothsy.images.upload(topOwn.bytes, {
+          filename: topOwn.filename,
+          contentType: topOwn.contentType,
+        });
+        const stageOne = await clothsy.tryons.create({
+          person: { imageId: personUpload.id },
+          garment: { imageId: topUpload.id },
+          title: top.apiTitle,
+          consent: true,
+          idempotencyKey: requestId,
+        });
+
+        let intermediate: CompletedTryOn;
+        try {
+          intermediate = await clothsy.tryons.waitFor(stageOne.id, {
+            timeoutMs: 120_000,
+            intervalMs: 2500,
+          });
+        } catch (waitError) {
+          if (waitError instanceof Error && waitError.name === "TryOnTimeoutError") {
+            return jsonError("This is taking longer than expected. Please try again in a moment.", 504);
+          }
+          if (waitError instanceof Error && waitError.name === "TryOnFailedError") {
+            return jsonError(
+              "We couldn't generate that preview from these photos. Try a clearer front-facing photo — failed previews aren't charged.",
+              502,
+            );
+          }
+          throw waitError;
+        }
+
+        const midResponse = await fetch(intermediate.resultUrl, {
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!midResponse.ok) {
+          return jsonError(
+            "We couldn't generate that preview from these photos. Try a clearer front-facing photo — failed previews aren't charged.",
+            502,
+          );
+        }
+        const midType = midResponse.headers.get("content-type") ?? "";
+        const midFile = new File([await midResponse.arrayBuffer()], "outfit-intermediate.jpg", {
+          type: midType.startsWith("image/") ? midType : "image/jpeg",
+        });
+        const midUpload = await clothsy.images.upload(midFile, {
+          filename: midFile.name,
+          contentType: midFile.type as "image/jpeg" | "image/png",
+        });
+        const bottomOwn = await loadOwnImage(request, bottom.imageSrc);
+        const bottomUpload = await clothsy.images.upload(bottomOwn.bytes, {
+          filename: bottomOwn.filename,
+          contentType: bottomOwn.contentType,
+        });
+        const combinedTitle = `${top.name} (${top.colourName}) with ${bottom.name} (${bottom.colourName}), full seated outfit`.slice(0, 120);
+        const stageTwo = await clothsy.tryons.create({
+          person: { imageId: midUpload.id },
+          garment: { imageId: bottomUpload.id },
+          title: combinedTitle,
+          consent: true,
+          idempotencyKey: `${requestId}-2`,
+        });
+        return NextResponse.json(
+          { id: stageTwo.id, status: stageTwo.status },
+          { status: 202 },
+        );
+      } else {
+        const garment = chosen[0];
+        title = garment.apiTitle;
+        const own = await loadOwnImage(request, garment.imageSrc);
+        garmentUpload = await clothsy.images.upload(own.bytes, {
+          filename: own.filename,
+          contentType: own.contentType,
+        });
+      }
     }
 
     // --- Create (async). The browser polls GET /api/tryon?id=… --------------

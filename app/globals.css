@@ -9,9 +9,9 @@
   --color-soft: #e2d9ce;
   --color-inputline: #a98f6d;
   --color-muted: #5c554d;
-  --color-accent: #b33a1b;
-  --color-accent-deep: #9a2b12;
-  --color-accent-bright: #f0764f;
+  --color-accent: #6b5e3f;
+  --color-accent-deep: #544a31;
+  --color-accent-bright: #b09a68;
   --font-display: var(--font-fraunces), Georgia, "Times New Roman", serif;
   --font-sans: var(--font-atkinson), "Public Sans", system-ui, sans-serif;
 }

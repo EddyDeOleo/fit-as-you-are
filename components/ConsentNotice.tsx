@@ -38,7 +38,7 @@ export default function ConsentNotice({ open, onAgree, onClose }: ConsentNoticeP
       </h2>
       <p className="mt-2">
         FitAsYouAre is for adults (18+). Your photo and the garment photo are
-        processed by Clothsy AI to generate your preview, and every result is
+        processed by our virtual try-on service to generate your preview, and every result is
         labelled <strong>“Generated with AI”</strong>.
       </p>
       <p className="mt-2 text-base text-muted">

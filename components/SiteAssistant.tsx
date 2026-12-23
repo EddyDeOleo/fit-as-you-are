@@ -75,7 +75,9 @@ export default function SiteAssistant() {
   );
 
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const launcherRef = useRef<HTMLButtonElement>(null);
+  const wasOpenRef = useRef(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<RecognitionLike | null>(null);
 
@@ -96,6 +98,10 @@ export default function SiteAssistant() {
       inputRef.current?.focus();
     }
     if (!open && dialog.open) dialog.close();
+    if (wasOpenRef.current && !open) {
+      launcherRef.current?.focus({ preventScroll: true });
+    }
+    wasOpenRef.current = open;
   }, [open]);
 
   // Alt + C toggles the drawer from anywhere.
@@ -236,24 +242,30 @@ export default function SiteAssistant() {
 
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-hidden={open || undefined}
-        tabIndex={open ? -1 : undefined}
-        aria-label="Open FitAsYouAre Assistant"
-        className={`fixed bottom-4 left-4 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-ink text-paper shadow-lg transition-[opacity,background-color] duration-150 hover:bg-accent-deep ${
-          open ? "pointer-events-none opacity-0" : ""
-        }`}
-      >
-        <svg aria-hidden="true" viewBox="0 0 24 24" className="h-7 w-7" fill="currentColor">
-          <path d="M11 3l1.6 5.1L18 9.7l-5.4 1.6L11 16.4l-1.6-5.1L4 9.7l5.4-1.6L11 3z" />
-          <circle cx="17.8" cy="17.2" r="1.7" />
-          <circle cx="6.2" cy="18.4" r="1.2" />
-        </svg>
-      </button>
+      {!open && (
+        <button
+          ref={launcherRef}
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label="Open FitAsYouAre Assistant"
+          className="fixed bottom-4 left-4 z-40 flex h-14 w-14 cursor-pointer items-center justify-center rounded-full border border-black/10 bg-white shadow-[0_10px_28px_rgba(26,24,23,0.18)] transition-all duration-200 hover:scale-105 hover:shadow-[0_14px_34px_rgba(26,24,23,0.24)]"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/faya-button.png"
+            alt=""
+            aria-hidden="true"
+            className="h-9 w-9 object-contain mix-blend-multiply"
+            draggable={false}
+          />
+          <span
+            aria-hidden="true"
+            className="absolute right-0.5 top-0.5 h-3 w-3 rounded-full bg-[#6B5E3F] ring-2 ring-white"
+          />
+        </button>
+      )}
 
       <dialog
         ref={dialogRef}
@@ -345,56 +357,83 @@ export default function SiteAssistant() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="flex gap-2 border-t border-soft p-4">
+        <form
+          onSubmit={handleSubmit}
+          className="mx-4 mb-3 mt-3 rounded-2xl border border-[#E5E0D8] bg-white p-3 shadow-sm transition-colors focus-within:border-[#6B5E3F]"
+        >
           <label htmlFor="assistant-input" className="sr-only">
             Message the FitAsYouAre Assistant
           </label>
-          <input
+          <textarea
             ref={inputRef}
             id="assistant-input"
-            type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask me anything…"
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                e.currentTarget.form?.requestSubmit();
+              }
+            }}
+            placeholder="Ask about fit, sizing, or adaptive styles..."
+            rows={2}
             aria-busy={loading}
-            autoComplete="off"
-            className="min-w-0 flex-1 rounded-lg border border-inputline bg-white px-3 py-2.5"
+            className="w-full resize-none border-0 bg-transparent text-base outline-none placeholder:text-[#8C857B] focus:outline-none"
           />
-          {micSupported && (
+          <div className="flex items-center justify-between pt-2">
+            <div className="flex items-center gap-1">
+              {micSupported && (
+                <button
+                  type="button"
+                  onClick={startListening}
+                  aria-pressed={listening}
+                  aria-label="Talk to the assistant"
+                  className={`rounded-full p-2 transition-colors duration-150 hover:text-[#1A1817] ${
+                    listening ? "text-[#6B5E3F]" : "text-[#8C857B]"
+                  }`}
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    className="h-5 w-5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                    <line x1="12" y1="19" x2="12" y2="22" />
+                  </svg>
+                </button>
+              )}
+            </div>
             <button
-              type="button"
-              onClick={startListening}
-              aria-pressed={listening}
-              aria-label="Talk to the assistant"
-              className={`shrink-0 rounded-lg border px-3 py-2.5 font-bold transition-colors duration-150 ${
-                listening
-                  ? "border-accent bg-accent text-white"
-                  : "border-inputline bg-white text-ink hover:bg-stone"
+              type="submit"
+              disabled={loading || !input.trim()}
+              aria-label="Send message"
+              className={`grid h-9 w-9 place-items-center rounded-full transition-colors duration-150 disabled:cursor-not-allowed ${
+                input.trim() && !loading
+                  ? "bg-[#6B5E3F] text-white hover:bg-[#544A31]"
+                  : "bg-[#E5E0D8] text-[#8C857B]"
               }`}
             >
               <svg
                 aria-hidden="true"
                 viewBox="0 0 24 24"
-                className="h-5 w-5"
+                className="h-[18px] w-[18px]"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="2"
+                strokeWidth="2.5"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               >
-                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                <line x1="12" y1="19" x2="12" y2="22" />
+                <path d="M12 19V5" />
+                <path d="m5 12 7-7 7 7" />
               </svg>
             </button>
-          )}
-          <button
-            type="submit"
-            disabled={loading || !input.trim()}
-            className="shrink-0 rounded-lg bg-ink px-4 py-2.5 font-bold text-paper transition-colors duration-150 hover:bg-accent-deep disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            Send
-          </button>
+          </div>
         </form>
         {listening && (
           <p role="status" className="px-5 pb-3 font-bold text-accent-deep">
@@ -405,6 +444,27 @@ export default function SiteAssistant() {
           Tip: press Alt + C anytime to open or close me.
         </p>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setOpen(false)}
+          aria-expanded={open}
+          aria-label="Close FitAsYouAre Assistant"
+          className="fixed right-4 top-20 flex h-14 w-14 cursor-pointer items-center justify-center rounded-full border border-black/10 bg-white shadow-[0_10px_28px_rgba(26,24,23,0.18)] transition-all duration-200 hover:scale-105 hover:shadow-[0_14px_34px_rgba(26,24,23,0.24)] sm:bottom-4 sm:left-[min(calc(100vw-5rem),416px)] sm:right-auto sm:top-auto"
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            className="h-6 w-6"
+            fill="none"
+            stroke="#1A1817"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
       </dialog>
     </>
   );

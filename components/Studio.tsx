@@ -12,12 +12,20 @@ import PersonPicker from "./PersonPicker";
 import RetailerGarment from "./RetailerGarment";
 
 import { DEMO_MODELS, GARMENTS, SLOT_LABELS, outfitSpeechScript } from "@/lib/catalog";
+import {
+  analyzePhotoTone,
+  notifyColourMatch,
+  profileForDemoModel,
+  skinToneForDemoModel,
+} from "@/lib/colorimetry";
 import type { Garment, GarmentSlot } from "@/lib/catalog";
 import { loadStoredSettings } from "@/lib/a11y";
 import { clothsyKeyHeaders } from "@/lib/byok";
 import { formatPrice, useLocale } from "@/lib/locale";
 import { toggleSavedId, useSavedIds } from "@/lib/saved";
-import { clearStoredConsent, hasStoredConsent, storeConsent } from "@/lib/consent";
+import { updateRecentPreviews, useRecentPreviews } from "@/lib/recent-previews";
+import { storePersonChoice, useStoredPersonChoice } from "@/lib/studio-person";
+import { hasStoredConsent, storeConsent } from "@/lib/consent";
 import { shrinkImage } from "@/lib/image";
 import type { Mode, PersonSource } from "@/lib/mode";
 
@@ -104,7 +112,11 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
   const [consentVersion, setConsentVersion] = useState(0);
   const subscribeConsent = useCallback((onStoreChange: () => void) => {
     window.addEventListener("storage", onStoreChange);
-    return () => window.removeEventListener("storage", onStoreChange);
+    window.addEventListener("faya:consent-changed", onStoreChange);
+    return () => {
+      window.removeEventListener("storage", onStoreChange);
+      window.removeEventListener("faya:consent-changed", onStoreChange);
+    };
   }, []);
   // Re-read after same-tab agree/reset via consentVersion; server snapshot is false.
   void consentVersion;
@@ -116,10 +128,33 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
 
   const { unlocked } = useAccess();
 
-  const [personSource, setPersonSource] = useState<PersonSource>("upload");
-  const [demoId, setDemoId] = useState(mode === "retailer" ? "" : DEMO_MODELS[0].id);
   const [personFile, setPersonFile] = useState<File | null>(null);
   const [personPreview, setPersonPreview] = useState<string | null>(null);
+
+  // Demo-model choice: explicit in-session picks win, otherwise the
+  // persisted choice (localStorage) is honoured so loading a new garment
+  // (e.g. the assistant's "Try it on →") or navigating away and back
+  // doesn't unselect the model. An uploaded photo can't be persisted, so
+  // only a stored "demo" source is restored.
+  const storedPerson = useStoredPersonChoice();
+  const [demoIdChoice, setDemoIdChoice] = useState<string | null>(null);
+  const demoId =
+    demoIdChoice ??
+    storedPerson?.demoId ??
+    (mode === "retailer" ? "" : DEMO_MODELS[0].id);
+  const [sourceChoice, setSourceChoice] = useState<PersonSource | null>(null);
+  const personSource: PersonSource =
+    sourceChoice ?? (storedPerson?.source === "demo" ? "demo" : "upload");
+
+  function setDemoId(id: string) {
+    setDemoIdChoice(id);
+    storePersonChoice({ demoId: id, source: personSource });
+  }
+
+  function setPersonSource(source: PersonSource) {
+    setSourceChoice(source);
+    storePersonChoice({ demoId, source });
+  }
 
   const initialGarment =
     GARMENTS.find((g) => g.id === initialGarmentId) ?? GARMENTS[0];
@@ -140,7 +175,6 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
   const [retailerTitle, setRetailerTitle] = useState("");
   const [retailerPreview, setRetailerPreview] = useState<string | null>(null);
 
-  const [phase, setPhase] = useState<Phase>("idle");
   const [announcement, setAnnouncement] = useState(() => {
     const preselected = GARMENTS.find((g) => g.id === initialGarmentId);
     return preselected
@@ -150,13 +184,47 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
         : "Upload your photo above, or pick a demo model, choose a garment, then press See it on me. Your preview will appear here.";
   });
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  // No preloaded result: the preview starts empty until a live try-on finishes
-  // (the home hero keeps its own locked showcase pair).
-  const [resultUrl, setResultUrl] = useState<string | null>(null);
-  const [historyItems, setHistoryItems] = useState<
-    Array<{ id: string; resultUrl: string; garmentLabel: string; modelLabel: string }>
-  >([]);
-  const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
+  // Recent previews live in localStorage (see lib/recent-previews), so they
+  // survive garment switches and navigation between studio pages. Until the
+  // studio makes its own result/phase choice, the persisted active preview
+  // is shown as the current result (the home hero keeps its own showcase).
+  const { items: historyItems, activeId: activeHistoryId } = useRecentPreviews();
+  const persistedActivePreview =
+    historyItems.find((item) => item.id === activeHistoryId) ?? null;
+  // The persisted active preview may only surface while the current person
+  // is still the one it was generated on — otherwise Before and After
+  // could show two different models after a switch or navigation.
+  const persistedMatchesPerson = persistedActivePreview
+    ? persistedActivePreview.modelId
+      ? personSource === "demo" && demoId === persistedActivePreview.modelId
+      : personSource === "upload"
+    : false;
+  const [resultUrlChoice, setResultUrlChoice] = useState<string | null | undefined>(
+    undefined,
+  );
+  const resultUrl =
+    resultUrlChoice !== undefined
+      ? resultUrlChoice
+      : persistedMatchesPerson && persistedActivePreview
+        ? persistedActivePreview.resultUrl
+        : null;
+
+  function setResultUrl(next: string | null) {
+    setResultUrlChoice(next);
+  }
+
+  const [phaseChoice, setPhaseChoice] = useState<Phase | null>(null);
+  const phase: Phase =
+    phaseChoice ??
+    (resultUrlChoice === undefined && persistedMatchesPerson ? "success" : "idle");
+
+  function setPhase(next: Phase) {
+    setPhaseChoice(next);
+  }
+
+  // Preview view: segmented control (Before / Compare / After) so the
+  // finished look is reachable without dragging the comparison slider.
+  const [viewMode, setViewMode] = useState<"before" | "compare" | "after">("compare");
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const expandBtnRef = useRef<HTMLButtonElement>(null);
   const [resultBlurred, setResultBlurred] = useState(false);
@@ -180,10 +248,34 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
     };
   }, [lightboxOpen, closeLightbox]);
 
-  /** Restore an earlier generated preview from Recent previews (no new generation). */
+  /** Restore an earlier generated preview from Recent previews (no new generation).
+   *  Restores the entry's exact after image and syncs the demo-model
+   *  selection to the model it was generated on, so Before and After always
+   *  show the same person. */
   function restoreHistoryItem(item: (typeof historyItems)[number]) {
-    setResultUrl(item.resultUrl);
-    setActiveHistoryId(item.id);
+    const restoreModelId =
+      item.modelId ??
+      DEMO_MODELS.find((model) => model.imageSrc === item.beforeImageUrl)?.id ??
+      null;
+    if (restoreModelId) {
+      setDemoId(restoreModelId);
+      setPersonSource("demo");
+      const tone = skinToneForDemoModel(restoreModelId);
+      notifyColourMatch({
+        profileId: profileForDemoModel(restoreModelId).id,
+        source: "demo",
+        toneHex: tone.hex,
+        toneLabel: tone.label,
+      });
+    } else if (item.beforeImageUrl.startsWith("blob:")) {
+      // Uploaded-photo entry from this session: bring its photo back as the
+      // Before image (best effort — the blob may no longer exist later).
+      setPersonPreview(item.beforeImageUrl);
+      setPersonFile(null);
+      setPersonSource("upload");
+    }
+    setResultUrl(item.afterImageUrl || item.resultUrl);
+    updateRecentPreviews((prev) => ({ items: prev.items, activeId: item.id }));
     setPhase("success");
     setViewMode(loadStoredSettings().motor ? "after" : "compare");
     setAnnouncement(
@@ -403,8 +495,26 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
     personPreviewRef.current = url;
     setPersonPreview(url);
     setPersonFile(file);
-    if (file) setPersonSource("upload");
+    if (file) {
+      setPersonSource("upload");
+      clearActivePreview();
+      // Derive the colourimetry match from the photo itself (on-device
+      // sampling with a seeded fallback) and hand it to the assistant.
+      void analyzePhotoTone(file).then((analysis) =>
+        notifyColourMatch({
+          profileId: analysis.profile.id,
+          source: "upload",
+          toneHex: analysis.toneHex,
+          toneLabel: analysis.toneLabel,
+        }),
+      );
+    }
     resetAttempt();
+    if (file) {
+      // Single-image Before state for the new photo; no stale preview text.
+      setViewMode("before");
+      setAnnouncement(standardAnnouncement());
+    }
   }
 
   function handleCanvasDragOver(e: DragEvent) {
@@ -429,12 +539,34 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
     retailerPreviewRef.current = url;
     setRetailerPreview(url);
     setRetailerFile(file);
+    if (file) {
+      // A retailer garment upload also wakes the assistant's colour match
+      // for the demo model the preview will be shown on.
+      const tone = skinToneForDemoModel(demoId || DEMO_MODELS[0].id);
+      notifyColourMatch({
+        profileId: profileForDemoModel(demoId || DEMO_MODELS[0].id).id,
+        source: "upload",
+        toneHex: tone.hex,
+        toneLabel: tone.label,
+      });
+    }
     resetAttempt();
   }
 
-  /** Preview view: segmented control (Before / Compare / After) so the
-   *  finished look is reachable without dragging the comparison slider. */
-  const [viewMode, setViewMode] = useState<"before" | "compare" | "after">("compare");
+  /** Forget which recent preview is active, so the persisted "After" can
+   *  never reappear paired with a different Before after navigation. Called
+   *  only from manual model/photo changes (event handlers). */
+  function clearActivePreview() {
+    updateRecentPreviews((prev) => ({ items: prev.items, activeId: null }));
+  }
+
+  /** Standard instruction text, restored whenever a manual person change
+   *  clears a preview (so no stale "earlier preview" banner lingers). */
+  function standardAnnouncement(): string {
+    return mode === "retailer"
+      ? "Pick a seated demo model on the left or upload your own, add a garment photo on the right, then press Preview this garment."
+      : "Upload your photo above, or pick a demo model, choose a garment, then press See it on me. Your preview will appear here.";
+  }
 
   /** Any selection change invalidates the old result and its idempotency key. */
   function resetAttempt() {
@@ -465,6 +597,19 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
     if (garment) {
       setAnnouncement(`${garment.name} selected. Press See it on me when you're ready.`);
     }
+  }
+
+  // A new garment arriving via the URL (e.g. the assistant's "Try it on →"
+  // deep-link) loads into its slot WITHOUT remounting the studio — demo
+  // model, uploaded photo, and Recent previews all stay put. The initial
+  // prop value is already applied by the slot state initialisers above, so
+  // this only reacts to later prop changes, adjusting state during render
+  // (the React-endorsed pattern for derived-from-props updates).
+  const [appliedGarmentId, setAppliedGarmentId] = useState(initialGarmentId);
+  if (appliedGarmentId !== initialGarmentId) {
+    setAppliedGarmentId(initialGarmentId);
+    const garment = GARMENTS.find((g) => g.id === initialGarmentId);
+    if (garment) applyOutfitPick(garment.slot, garment.id);
   }
 
   function removeFromSlot(slot: GarmentSlot) {
@@ -515,12 +660,6 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
   function handleConsentAgree() {
     handleAgree();
     void startTryOn({ consentOverride: true });
-  }
-
-  function handleResetConsent() {
-    clearStoredConsent();
-    setConsentVersion((v) => v + 1);
-    setAnnouncement("Your saved consent was cleared. We'll ask again before your next live try-on.");
   }
 
   /** Download the generated look through /api/download, which fetches the
@@ -693,16 +832,52 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
           const modelLabel =
             personSource === "demo" ? selectedModel.caption : "Your photo";
           const newResultUrl = poll.resultUrl;
-          setHistoryItems((prev) =>
-            [
-              { id: historyId, resultUrl: newResultUrl, garmentLabel: what, modelLabel },
-              ...prev.filter((item) => item.resultUrl !== newResultUrl),
+          // Capture the exact before/after pair and model with the entry, so
+          // restoring it can never mix two different people in the slider.
+          const captureModelId =
+            personSource === "demo" ? demoId || DEMO_MODELS[0].id : null;
+          const captureBeforeImageUrl =
+            personSource === "demo"
+              ? selectedModel.imageSrc
+              : (personPreview ?? selectedModel.imageSrc);
+          updateRecentPreviews((prev) => ({
+            items: [
+              {
+                id: historyId,
+                resultUrl: newResultUrl,
+                garmentLabel: what,
+                modelLabel,
+                beforeImageUrl: captureBeforeImageUrl,
+                afterImageUrl: newResultUrl,
+                modelId: captureModelId,
+                garmentName: what,
+              },
+              ...prev.items.filter((item) => item.resultUrl !== newResultUrl),
             ].slice(0, 8),
-          );
-          setActiveHistoryId(historyId);
+            activeId: historyId,
+          }));
           setAnnouncement(
             `Your preview is ready: ${what}, shown on the seated photo. Generated with AI. Use the comparison slider or press Listen for the full description.`,
           );
+          // A finished preview refreshes the assistant's colour match.
+          if (personSource === "demo") {
+            const tone = skinToneForDemoModel(demoId || DEMO_MODELS[0].id);
+            notifyColourMatch({
+              profileId: profileForDemoModel(demoId || DEMO_MODELS[0].id).id,
+              source: "try-on",
+              toneHex: tone.hex,
+              toneLabel: tone.label,
+            });
+          } else if (personFile) {
+            void analyzePhotoTone(personFile).then((analysis) =>
+              notifyColourMatch({
+                profileId: analysis.profile.id,
+                source: "try-on",
+                toneHex: analysis.toneHex,
+                toneLabel: analysis.toneLabel,
+              }),
+            );
+          }
           return;
         }
         if (poll.status === "failed") {
@@ -825,7 +1000,19 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                   onDemoChange={(id) => {
                     setDemoId(id);
                     setPersonSource("demo");
+                    clearActivePreview();
+                    const tone = skinToneForDemoModel(id);
+                    notifyColourMatch({
+                      profileId: profileForDemoModel(id).id,
+                      source: "demo",
+                      toneHex: tone.hex,
+                      toneLabel: tone.label,
+                    });
                     resetAttempt();
+                    // Back to the single-image Before of the new model, with
+                    // standard instruction text (no stale preview banner).
+                    setViewMode("before");
+                    setAnnouncement(standardAnnouncement());
                   }}
                 />
               <section aria-labelledby="recent-previews-heading" className="mt-6">
@@ -1053,7 +1240,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                   <div className="relative">
                     <div className="relative flex h-[380px] max-h-[55vh] w-full items-center justify-center overflow-hidden rounded-xl border border-soft bg-[#F4F1EA] shadow-sm sm:h-[520px]">
                       <div
-                        key={resultUrl}
+                        key={`${beforeSrc}|${resultUrl}`}
                         className={`h-full w-full transition-[filter] duration-700 ease-out ${
                           resultBlurred ? "blur-md" : "blur-0"
                         }`}
@@ -1242,15 +1429,6 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                     Preview images in this studio are generated with AI. Consent is asked once,
                     on this device, before your first live try-on.
                   </p>
-                  {consentGiven && (
-                    <button
-                      type="button"
-                      onClick={handleResetConsent}
-                      className="mt-2 font-bold underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline"
-                    >
-                      Reset my consent choices
-                    </button>
-                  )}
                 </>
               )}
               </div>
@@ -1280,15 +1458,6 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                       Preview images in this studio are generated with AI. Consent is asked once,
                       on this device, before your first live try-on.
                     </p>
-                    {consentGiven && (
-                      <button
-                        type="button"
-                        onClick={handleResetConsent}
-                        className="mt-2 font-bold underline-offset-4 transition-colors duration-150 hover:text-accent-deep hover:underline"
-                      >
-                        Reset my consent choices
-                      </button>
-                    )}
                   </div>
                 </aside>
               )}

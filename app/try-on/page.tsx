@@ -10,7 +10,6 @@ export default async function TryOnPage({ searchParams }: TryOnPageProps) {
   return (
     <main id="main-content" className="w-full flex-1">
       <Studio
-        key={garment ?? "default"}
         fixedMode="consumer"
         initialGarmentId={garment}
         header={

@@ -15,18 +15,27 @@ import { DEMO_MODELS, GARMENTS, SLOT_LABELS, outfitSpeechScript } from "@/lib/ca
 import {
   analyzePhotoTone,
   notifyColourMatch,
+  presentationForDemoModel,
   profileForDemoModel,
   skinToneForDemoModel,
 } from "@/lib/colorimetry";
 import type { Garment, GarmentSlot } from "@/lib/catalog";
-import { loadStoredSettings } from "@/lib/a11y";
+import {
+  A11Y_SETTINGS_EVENT,
+  DEFAULT_A11Y_SETTINGS,
+  loadStoredSettings,
+} from "@/lib/a11y";
 import { clothsyKeyHeaders } from "@/lib/byok";
 import { formatPrice, useLocale } from "@/lib/locale";
 import { toggleSavedId, useSavedIds } from "@/lib/saved";
-import { updateRecentPreviews, useRecentPreviews } from "@/lib/recent-previews";
-import { storePersonChoice, useStoredPersonChoice } from "@/lib/studio-person";
+import {
+  getRecentPreviewsSnapshot,
+  updateRecentPreviews,
+  useRecentPreviews,
+} from "@/lib/recent-previews";
+import type { SavedColorimetry } from "@/lib/recent-previews";
 import { hasStoredConsent, storeConsent } from "@/lib/consent";
-import { shrinkImage } from "@/lib/image";
+import { fileToDataUrl, shrinkImage } from "@/lib/image";
 import type { Mode, PersonSource } from "@/lib/mode";
 
 type Phase = "idle" | "working" | "success" | "error";
@@ -60,6 +69,15 @@ function subscribeSmallScreen(onChange: () => void) {
 
 function getSmallScreenSnapshot() {
   return window.matchMedia(SMALL_SCREEN_QUERY).matches;
+}
+
+function subscribeA11ySettings(onChange: () => void) {
+  window.addEventListener("storage", onChange);
+  window.addEventListener(A11Y_SETTINGS_EVENT, onChange);
+  return () => {
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener(A11Y_SETTINGS_EVENT, onChange);
+  };
 }
 
 /** Map raw fetch/API errors to friendly messages — never surface raw
@@ -128,32 +146,33 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
 
   const { unlocked } = useAccess();
 
+  // Audio Stylist card is opt-in (Accessibility menu, default OFF) so the
+  // studio opens clean; toggling it in the menu updates the studio live.
+  const a11ySettings = useSyncExternalStore(
+    subscribeA11ySettings,
+    loadStoredSettings,
+    () => DEFAULT_A11Y_SETTINGS,
+  );
+  const showAudioStylist = a11ySettings.audioStylist;
+
   const [personFile, setPersonFile] = useState<File | null>(null);
   const [personPreview, setPersonPreview] = useState<string | null>(null);
 
-  // Demo-model choice: explicit in-session picks win, otherwise the
-  // persisted choice (localStorage) is honoured so loading a new garment
-  // (e.g. the assistant's "Try it on →") or navigating away and back
-  // doesn't unselect the model. An uploaded photo can't be persisted, so
-  // only a stored "demo" source is restored.
-  const storedPerson = useStoredPersonChoice();
+  // Demo-model choice starts EMPTY on every load (selectedModelId = null,
+  // uploadedPhoto = null): the first thing in the preview is the dashed
+  // upload dropzone, and picking a demo model is strictly optional. The
+  // choice lives only for this session — it is not persisted or restored.
   const [demoIdChoice, setDemoIdChoice] = useState<string | null>(null);
-  const demoId =
-    demoIdChoice ??
-    storedPerson?.demoId ??
-    (mode === "retailer" ? "" : DEMO_MODELS[0].id);
+  const demoId = demoIdChoice ?? "";
   const [sourceChoice, setSourceChoice] = useState<PersonSource | null>(null);
-  const personSource: PersonSource =
-    sourceChoice ?? (storedPerson?.source === "demo" ? "demo" : "upload");
+  const personSource: PersonSource = sourceChoice ?? "upload";
 
   function setDemoId(id: string) {
     setDemoIdChoice(id);
-    storePersonChoice({ demoId: id, source: personSource });
   }
 
   function setPersonSource(source: PersonSource) {
     setSourceChoice(source);
-    storePersonChoice({ demoId, source });
   }
 
   const initialGarment =
@@ -181,7 +200,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
       ? `${preselected.name} is loaded in the studio. Upload your photo or pick a demo model, then press See it on me.`
       : mode === "retailer"
         ? "Pick a seated demo model on the left or upload your own, add a garment photo on the right, then press Preview this garment."
-        : "Upload your photo above, or pick a demo model, choose a garment, then press See it on me. Your preview will appear here.";
+        : "Upload your photo or pick a seated demo model, choose a garment, and see the fit.";
   });
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   // Recent previews live in localStorage (see lib/recent-previews), so they
@@ -194,10 +213,8 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
   // The persisted active preview may only surface while the current person
   // is still the one it was generated on — otherwise Before and After
   // could show two different models after a switch or navigation.
-  const persistedMatchesPerson = persistedActivePreview
-    ? persistedActivePreview.modelId
-      ? personSource === "demo" && demoId === persistedActivePreview.modelId
-      : personSource === "upload"
+  const persistedMatchesPerson = persistedActivePreview?.modelId
+    ? personSource === "demo" && demoId === persistedActivePreview.modelId
     : false;
   const [resultUrlChoice, setResultUrlChoice] = useState<string | null | undefined>(
     undefined,
@@ -248,31 +265,89 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
     };
   }, [lightboxOpen, closeLightbox]);
 
+  /** Older entries without saved colorimetry: re-run the skin-tone
+   *  analysis on the entry's own Before image, restore that person's tone
+   *  in the assistant, and backfill the entry so later restores are exact. */
+  async function reanalyzeEntryColorimetry(item: (typeof historyItems)[number]) {
+    try {
+      const response = await fetch(item.beforeImageUrl);
+      const blob = await response.blob();
+      const file = new File([blob], "recent-preview.jpg", {
+        type: blob.type || "image/jpeg",
+      });
+      const analysis = await analyzePhotoTone(file);
+      const restored: SavedColorimetry = {
+        profileId: analysis.profile.id,
+        toneHex: analysis.toneHex,
+        toneLabel: analysis.toneLabel,
+        presentation: "ambiguous",
+        profile: analysis.profile,
+      };
+      notifyColourMatch({
+        profileId: restored.profileId,
+        source: "upload",
+        toneHex: restored.toneHex ?? undefined,
+        toneLabel: restored.toneLabel ?? undefined,
+        presentation: restored.presentation,
+        profile: restored.profile,
+      });
+      updateRecentPreviews((prev) => ({
+        items: prev.items.map((entry) =>
+          entry.id === item.id && !entry.colorimetry
+            ? { ...entry, colorimetry: restored }
+            : entry,
+        ),
+        activeId: prev.activeId,
+      }));
+    } catch {
+      // Before image no longer reachable — keep the current card as-is.
+    }
+  }
+
   /** Restore an earlier generated preview from Recent previews (no new generation).
    *  Restores the entry's exact after image and syncs the demo-model
    *  selection to the model it was generated on, so Before and After always
-   *  show the same person. */
+   *  show the same person. Also restores the entry's OWN saved colorimetry
+   *  (uploaded-photo looks bring their real tone back, never a demo tone
+   *  left stuck from before), re-analyzing the Before image when the entry
+   *  predates saved colorimetry. */
   function restoreHistoryItem(item: (typeof historyItems)[number]) {
     const restoreModelId =
       item.modelId ??
       DEMO_MODELS.find((model) => model.imageSrc === item.beforeImageUrl)?.id ??
+      DEMO_MODELS.find((model) => model.caption === item.modelLabel)?.id ??
       null;
     if (restoreModelId) {
       setDemoId(restoreModelId);
       setPersonSource("demo");
+    } else if (/^(blob:|data:image\/)/.test(item.beforeImageUrl)) {
+      // Uploaded-photo entry: bring its photo back as the Before image.
+      // Newer entries store a persistent data: URL; older blob: entries are
+      // best-effort within the session (the slider falls back gracefully).
+      setPersonPreview(item.beforeImageUrl);
+      setPersonFile(null);
+      setPersonSource("upload");
+    }
+    if (item.colorimetry) {
+      notifyColourMatch({
+        profileId: item.colorimetry.profileId,
+        source: restoreModelId ? "demo" : "upload",
+        toneHex: item.colorimetry.toneHex ?? undefined,
+        toneLabel: item.colorimetry.toneLabel ?? undefined,
+        presentation: item.colorimetry.presentation,
+        profile: item.colorimetry.profile,
+      });
+    } else if (restoreModelId) {
       const tone = skinToneForDemoModel(restoreModelId);
       notifyColourMatch({
         profileId: profileForDemoModel(restoreModelId).id,
         source: "demo",
         toneHex: tone.hex,
         toneLabel: tone.label,
+        presentation: presentationForDemoModel(restoreModelId),
       });
-    } else if (item.beforeImageUrl.startsWith("blob:")) {
-      // Uploaded-photo entry from this session: bring its photo back as the
-      // Before image (best effort — the blob may no longer exist later).
-      setPersonPreview(item.beforeImageUrl);
-      setPersonFile(null);
-      setPersonSource("upload");
+    } else if (item.beforeImageUrl) {
+      void reanalyzeEntryColorimetry(item);
     }
     setResultUrl(item.afterImageUrl || item.resultUrl);
     updateRecentPreviews((prev) => ({ items: prev.items, activeId: item.id }));
@@ -414,6 +489,23 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
       ? "Your original photo, before the AI try-on"
       : `Before: ${selectedModel.description}`;
 
+  // Viewer lock: while a history item is the showing preview, BOTH sides of
+  // Compare come from that entry's saved pair — never from the sidebar's
+  // current selection — so Before and After can never show two people.
+  // Manual demo/photo changes clear the active item (see handlers), which
+  // drops the viewer back to the current person's single Before image.
+  const activeHistoryItem = persistedActivePreview;
+  const activeAfterUrl = activeHistoryItem
+    ? activeHistoryItem.afterImageUrl || activeHistoryItem.resultUrl
+    : null;
+  const showingHistoryPreview =
+    resultUrl !== null && activeAfterUrl !== null && resultUrl === activeAfterUrl;
+  const viewerBeforeSrc =
+    showingHistoryPreview && activeHistoryItem?.beforeImageUrl
+      ? activeHistoryItem.beforeImageUrl
+      : beforeSrc;
+  const viewerAfterSrc = showingHistoryPreview ? activeAfterUrl : resultUrl;
+
   const hasPerson =
     personSource === "demo" || (personSource === "upload" && personPreview !== null);
 
@@ -430,13 +522,22 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
   // Access unlock state comes from AccessProvider (probes /api/access on mount).
 
   // Object-URL previews are created in the change handlers below and
-  // revoked when replaced or on unmount.
+  // revoked when replaced or on unmount — EXCEPT any URL still referenced
+  // by a saved Recent previews entry, which must stay alive for restore.
   const personPreviewRef = useRef<string | null>(null);
   const retailerPreviewRef = useRef<string | null>(null);
 
+  function revokePersonPreviewIfUnreferenced(url: string | null) {
+    if (!url) return;
+    const referenced = getRecentPreviewsSnapshot().items.some(
+      (item) => item.beforeImageUrl === url,
+    );
+    if (!referenced) URL.revokeObjectURL(url);
+  }
+
   useEffect(() => {
     return () => {
-      if (personPreviewRef.current) URL.revokeObjectURL(personPreviewRef.current);
+      revokePersonPreviewIfUnreferenced(personPreviewRef.current);
       if (retailerPreviewRef.current) URL.revokeObjectURL(retailerPreviewRef.current);
     };
   }, []);
@@ -490,7 +591,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
   }, [sidebarOpen, smallScreen]);
 
   function handlePersonFile(file: File | null) {
-    if (personPreviewRef.current) URL.revokeObjectURL(personPreviewRef.current);
+    revokePersonPreviewIfUnreferenced(personPreviewRef.current);
     const url = file ? URL.createObjectURL(file) : null;
     personPreviewRef.current = url;
     setPersonPreview(url);
@@ -506,6 +607,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
           source: "upload",
           toneHex: analysis.toneHex,
           toneLabel: analysis.toneLabel,
+          presentation: "ambiguous",
         }),
       );
     }
@@ -548,6 +650,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
         source: "upload",
         toneHex: tone.hex,
         toneLabel: tone.label,
+        presentation: presentationForDemoModel(demoId || DEMO_MODELS[0].id),
       });
     }
     resetAttempt();
@@ -565,7 +668,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
   function standardAnnouncement(): string {
     return mode === "retailer"
       ? "Pick a seated demo model on the left or upload your own, add a garment photo on the right, then press Preview this garment."
-      : "Upload your photo above, or pick a demo model, choose a garment, then press See it on me. Your preview will appear here.";
+      : "Upload your photo or pick a seated demo model, choose a garment, and see the fit.";
   }
 
   /** Any selection change invalidates the old result and its idempotency key. */
@@ -836,10 +939,43 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
           // restoring it can never mix two different people in the slider.
           const captureModelId =
             personSource === "demo" ? demoId || DEMO_MODELS[0].id : null;
-          const captureBeforeImageUrl =
+          let captureBeforeImageUrl =
             personSource === "demo"
               ? selectedModel.imageSrc
               : (personPreview ?? selectedModel.imageSrc);
+          // Save this person's analyzed colorimetry with the entry, so
+          // restoring it later brings THEIR tone back — never a demo model's.
+          let captureColorimetry: SavedColorimetry | undefined;
+          if (personSource === "demo") {
+            const captureDemoId = demoId || DEMO_MODELS[0].id;
+            const tone = skinToneForDemoModel(captureDemoId);
+            const profile = profileForDemoModel(captureDemoId);
+            captureColorimetry = {
+              profileId: profile.id,
+              toneHex: tone.hex,
+              toneLabel: tone.label,
+              presentation: presentationForDemoModel(captureDemoId),
+              profile,
+            };
+          } else if (personFile) {
+            const analysis = await analyzePhotoTone(personFile);
+            if (isStale()) return;
+            captureColorimetry = {
+              profileId: analysis.profile.id,
+              toneHex: analysis.toneHex,
+              toneLabel: analysis.toneLabel,
+              presentation: "ambiguous",
+              profile: analysis.profile,
+            };
+            // Persist the Before as a resized JPEG data URL — a blob: URL
+            // would die on revoke/reload and break the Compare slider.
+            try {
+              captureBeforeImageUrl = await fileToDataUrl(personFile);
+            } catch {
+              // Keep the session blob preview as the fallback.
+            }
+            if (isStale()) return;
+          }
           updateRecentPreviews((prev) => ({
             items: [
               {
@@ -851,6 +987,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                 afterImageUrl: newResultUrl,
                 modelId: captureModelId,
                 garmentName: what,
+                colorimetry: captureColorimetry,
               },
               ...prev.items.filter((item) => item.resultUrl !== newResultUrl),
             ].slice(0, 8),
@@ -867,6 +1004,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
               source: "try-on",
               toneHex: tone.hex,
               toneLabel: tone.label,
+              presentation: presentationForDemoModel(demoId || DEMO_MODELS[0].id),
             });
           } else if (personFile) {
             void analyzePhotoTone(personFile).then((analysis) =>
@@ -875,6 +1013,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                 source: "try-on",
                 toneHex: analysis.toneHex,
                 toneLabel: analysis.toneLabel,
+                presentation: "ambiguous",
               }),
             );
           }
@@ -1007,6 +1146,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                       source: "demo",
                       toneHex: tone.hex,
                       toneLabel: tone.label,
+                      presentation: presentationForDemoModel(id),
                     });
                     resetAttempt();
                     // Back to the single-image Before of the new model, with
@@ -1181,16 +1321,11 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                     Open controls
                   </button>
                 )}
-                <h3
-                  id="preview-heading"
-                  tabIndex={-1}
-                  className="font-display text-2xl font-medium focus:outline-none"
-                >
-                  Your preview
-                </h3>
               </div>
 
-              <p aria-live="polite" aria-atomic="true" className={`mt-3 font-bold${mode === "retailer" ? " leading-relaxed" : ""}`}>
+              {/* Screen-reader status only — no visible heading/helper above
+                  the preview canvas, so the studio opens straight onto it. */}
+              <p aria-live="polite" aria-atomic="true" className="sr-only">
                 {announcement}
               </p>
               <div className="flex flex-wrap items-start gap-6 lg:gap-8">
@@ -1236,19 +1371,19 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                         : "Generating your virtual try-on…"}
                     </span>
                   </div>
-                ) : resultUrl ? (
+                ) : viewerAfterSrc ? (
                   <div className="relative">
                     <div className="relative flex h-[380px] max-h-[55vh] w-full items-center justify-center overflow-hidden rounded-xl border border-soft bg-[#F4F1EA] shadow-sm sm:h-[520px]">
                       <div
-                        key={`${beforeSrc}|${resultUrl}`}
+                        key={`${viewerBeforeSrc}|${viewerAfterSrc}`}
                         className={`h-full w-full transition-[filter] duration-700 ease-out ${
                           resultBlurred ? "blur-md" : "blur-0"
                         }`}
                       >
                         <BeforeAfter
-                          beforeSrc={beforeSrc}
+                          beforeSrc={viewerBeforeSrc}
                           beforeAlt={beforeAlt}
-                          afterSrc={resultUrl}
+                          afterSrc={viewerAfterSrc}
                           afterAlt={afterAlt}
                           lockedSplit={
                             viewMode === "before" ? 100 : viewMode === "after" ? 0 : undefined
@@ -1322,12 +1457,12 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                     }`}
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={beforeSrc} alt={beforeAlt} className="absolute inset-0 h-full w-full object-contain" />
-                    <span className="absolute bottom-3 left-3 rounded-md bg-paper/95 px-3 py-1.5 font-bold shadow-sm">
-                      {mode === "retailer"
-                        ? "Your garment preview will appear here"
-                        : "Ready when you are — press See it on me"}
-                    </span>
+                    <img
+                      src={beforeSrc}
+                      alt={beforeAlt}
+                      onError={() => setPersonPreview(null)}
+                      className="absolute inset-0 h-full w-full object-contain"
+                    />
                     {mode === "consumer" && (
                       <button
                         type="button"
@@ -1448,11 +1583,13 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                     }}
                     previewUrl={retailerPreview}
                   />
-                  <AudioStylist
-                    key={speechScript}
-                    script={speechScript}
-                    garmentName="garment preview"
-                  />
+                  {showAudioStylist && (
+                    <AudioStylist
+                      key={speechScript}
+                      script={speechScript}
+                      garmentName="garment preview"
+                    />
+                  )}
                   <div>
                     <p className="text-sm text-muted">
                       Preview images in this studio are generated with AI. Consent is asked once,
@@ -1510,13 +1647,15 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                     )}
                   </div>
 
-                  <div className="mt-4">
-                    <AudioStylist
-                      key={speechScript}
-                      script={speechScript}
-                      garmentName={outfitLabel || "your outfit"}
-                    />
-                  </div>
+                  {showAudioStylist && (
+                    <div className="mt-4">
+                      <AudioStylist
+                        key={speechScript}
+                        script={speechScript}
+                        garmentName={outfitLabel || "your outfit"}
+                      />
+                    </div>
+                  )}
 
                   <div className="mt-4 flex gap-2 border-t border-soft pt-3">
                     <button
@@ -1558,7 +1697,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
         </div>
         </section>
 
-      {lightboxOpen && resultUrl && (
+      {lightboxOpen && viewerAfterSrc && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1568,7 +1707,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
-            src={resultUrl}
+            src={viewerAfterSrc}
             alt={afterAlt}
             className="max-h-full max-w-full rounded-xl object-contain shadow-2xl"
             onClick={(e) => e.stopPropagation()}

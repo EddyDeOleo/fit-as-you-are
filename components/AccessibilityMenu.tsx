@@ -19,6 +19,11 @@ const SETTING_META: Array<{ key: A11yKey; label: string; description: string }> 
   { key: "motor", label: "Motor Impairment", description: "Bigger buttons and links (44px)" },
   { key: "colorBlindness", label: "Color Blindness", description: "Underlined links, cues beyond colour" },
   { key: "readAloud", label: "Read Aloud", description: "Tap any paragraph or heading to hear it" },
+  {
+    key: "audioStylist",
+    label: "Audio Stylist",
+    description: "Show spoken outfit & fit descriptions in the studio",
+  },
 ];
 
 function subscribeSettings(onChange: () => void) {

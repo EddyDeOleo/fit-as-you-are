@@ -12,6 +12,7 @@ export const A11Y_KEYS = [
   "motor",
   "colorBlindness",
   "readAloud",
+  "audioStylist",
 ] as const;
 
 export type A11yKey = (typeof A11Y_KEYS)[number];
@@ -25,6 +26,7 @@ export const DEFAULT_A11Y_SETTINGS: A11ySettings = {
   motor: false,
   colorBlindness: false,
   readAloud: false,
+  audioStylist: false,
 };
 
 const KEY_TO_CLASS: Record<A11yKey, string> = {
@@ -35,6 +37,7 @@ const KEY_TO_CLASS: Record<A11yKey, string> = {
   motor: "a11y-motor",
   colorBlindness: "a11y-color-blindness",
   readAloud: "a11y-read-aloud",
+  audioStylist: "a11y-audio-stylist",
 };
 
 /** Keep only known keys with boolean values; everything else is dropped. */

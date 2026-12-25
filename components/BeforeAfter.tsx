@@ -62,6 +62,10 @@ export default function BeforeAfter({
   fit = "cover",
 }: BeforeAfterProps) {
   const [split, setSplit] = useState(sweep ? 15 : autoPlay ? 25 : 55);
+  // A Before src that fails to load (e.g. a legacy dead blob: URL from an
+  // old saved entry) falls back to the After image instead of ever showing
+  // a broken-image icon with its alt text.
+  const [brokenBeforeSrc, setBrokenBeforeSrc] = useState<string | null>(null);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [userPaused, setUserPaused] = useState(false);
@@ -109,6 +113,8 @@ export default function BeforeAfter({
     return () => cancelAnimationFrame(raf);
   }, [animating, sweep]);
 
+  const beforeBroken = brokenBeforeSrc === beforeSrc;
+
   // Reduced motion: rest at 50% until the user takes manual control.
   const displayedSplit =
     lockedSplit ?? (reducedMotion && !userPaused ? 50 : split);
@@ -152,8 +158,11 @@ export default function BeforeAfter({
         {/* Before (clipped) */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          src={beforeSrc}
-          alt={beforeAlt}
+          src={beforeBroken ? afterSrc : beforeSrc}
+          alt={beforeBroken ? afterAlt : beforeAlt}
+          onError={() => {
+            if (!beforeBroken) setBrokenBeforeSrc(beforeSrc);
+          }}
           className={`absolute inset-0 h-full w-full ${fit === "contain" ? "object-contain" : "object-cover object-center"}`}
           style={{ clipPath: `inset(0 ${100 - displayedSplit}% 0 0)` }}
           draggable={false}

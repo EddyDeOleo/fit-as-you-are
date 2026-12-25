@@ -66,6 +66,8 @@ const SETTING_HELP: Record<A11yKey, string> = {
   colorBlindness:
     "colorBlindness: colour-vision deficiency support — underlined links and cues that do not rely on colour alone",
   readAloud: "readAloud: reads text aloud when the user taps or clicks a paragraph or heading",
+  audioStylist:
+    "audioStylist: shows the Audio Stylist spoken outfit and fit description card in the try-on studio",
 };
 
 function buildSystemPrompt(): string {

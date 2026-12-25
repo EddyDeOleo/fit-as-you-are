@@ -18,8 +18,8 @@ export default async function TryOnPage({ searchParams }: TryOnPageProps) {
               The try-on studio
             </h1>
             <p className="mt-3 max-w-[36rem] text-xl leading-relaxed text-muted">
-              Your posture first, then the garment, then the preview. Sliding is
-              keyboard-friendly, and every look can be listened to in full.
+              Upload your photo or pick a seated demo model, choose a garment,
+              and see the fit.
             </p>
           </div>
         }

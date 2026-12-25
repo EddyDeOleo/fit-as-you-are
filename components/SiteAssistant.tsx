@@ -11,11 +11,16 @@ import {
   storeSettings,
 } from "@/lib/a11y";
 import { CATEGORIES, GARMENTS } from "@/lib/catalog";
-import { COLORIMETRY_EVENT, profileById } from "@/lib/colorimetry";
+import {
+  COLORIMETRY_EVENT,
+  profileById,
+  recommendPiecesFor,
+} from "@/lib/colorimetry";
 import type {
   ColourMatchDetail,
   ColourMatchSource,
   ColourProfile,
+  StylePresentation,
 } from "@/lib/colorimetry";
 
 type ChatMessage = { role: "user" | "assistant"; text: string };
@@ -91,6 +96,7 @@ export default function SiteAssistant() {
     id: number;
     toneHex: string | null;
     toneLabel: string | null;
+    presentation: StylePresentation;
   } | null>(null);
   const [matchUnseen, setMatchUnseen] = useState(false);
   const [teaserDismissedFor, setTeaserDismissedFor] = useState<number | null>(null);
@@ -169,7 +175,7 @@ export default function SiteAssistant() {
   useEffect(() => {
     function onColourMatch(event: Event) {
       const detail = (event as CustomEvent<ColourMatchDetail>).detail;
-      const profile = detail ? profileById(detail.profileId) : null;
+      const profile = detail ? (detail.profile ?? profileById(detail.profileId)) : null;
       if (!profile) return;
       setColourMatch({
         profile,
@@ -177,6 +183,7 @@ export default function SiteAssistant() {
         id: Date.now(),
         toneHex: detail.toneHex ?? null,
         toneLabel: detail.toneLabel ?? null,
+        presentation: detail.presentation ?? "ambiguous",
       });
       setMatchUnseen(true);
       setTeaserDismissedFor(null);
@@ -326,7 +333,10 @@ export default function SiteAssistant() {
               <span
                 aria-hidden="true"
                 className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/10"
-                style={{ backgroundColor: colourMatch.profile.best[0]?.hex }}
+                style={{
+                  backgroundColor:
+                    colourMatch.toneHex ?? colourMatch.profile.best[0]?.hex,
+                }}
               />
               <button
                 type="button"
@@ -383,6 +393,11 @@ export default function SiteAssistant() {
             />
             <span
               aria-hidden="true"
+              style={
+                colourMatch?.toneHex
+                  ? { backgroundColor: colourMatch.toneHex }
+                  : undefined
+              }
               className={`absolute right-0.5 top-0.5 h-3 w-3 rounded-full bg-[#6B5E3F] ring-2 ring-white ${
                 matchUnseen ? "motion-safe:animate-pulse" : ""
               }`}
@@ -556,7 +571,8 @@ export default function SiteAssistant() {
                 Recommended pieces
               </p>
               <ul className="mt-2 space-y-2.5">
-                {colourMatch.profile.pieces.map((piece) => {
+                {recommendPiecesFor(colourMatch.profile, colourMatch.presentation).map(
+                  (piece) => {
                   const garment = GARMENTS.find((g) => g.id === piece.garmentId);
                   if (!garment) return null;
                   return (

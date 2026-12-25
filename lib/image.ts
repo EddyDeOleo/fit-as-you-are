@@ -33,3 +33,19 @@ export async function shrinkImage(file: File, maxPx = 1600): Promise<File> {
     return file;
   }
 }
+
+/**
+ * Persistent JPEG data URL for a photo (resized via shrinkImage first, so
+ * it stays lightweight enough for localStorage/sessionStorage). Use this —
+ * never a blob: object URL — for anything saved beyond the current view,
+ * since blob URLs die on revoke, navigation, or reload.
+ */
+export async function fileToDataUrl(file: File, maxPx = 900): Promise<string> {
+  const shrunk = await shrinkImage(file, maxPx);
+  return await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read photo"));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsDataURL(shrunk);
+  });
+}

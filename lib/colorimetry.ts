@@ -9,7 +9,13 @@
  * assistant through the `faya:colorimetry-ready` window event.
  */
 
+import { GARMENTS } from "@/lib/catalog";
+import type { GarmentStyle } from "@/lib/catalog";
+
 export const COLORIMETRY_EVENT = "faya:colorimetry-ready";
+
+/** Gender presentation used to keep recommendations style-matched. */
+export type StylePresentation = "masculine" | "feminine" | "ambiguous";
 
 export type ColourSwatch = { name: string; hex: string };
 
@@ -40,6 +46,10 @@ export type ColourMatchDetail = {
   toneHex?: string;
   /** Undertone label for the analyzed tone, e.g. "Warm golden". */
   toneLabel?: string;
+  /** Detected presentation; uploads default to "ambiguous" (unisex-first). */
+  presentation?: StylePresentation;
+  /** Saved profile snapshot (Recent previews restore); overrides profileId. */
+  profile?: ColourProfile;
 };
 
 export type SkinTone = {
@@ -112,6 +122,22 @@ export const COLOUR_PROFILES: Record<string, ColourProfile> = {
         garmentId: "camel-cardigan",
         reason: "Camel sits beside warm neutrals — soft definition, never harsh contrast.",
       },
+      {
+        garmentId: "rust-linen-shirt",
+        reason: "Rust echoes terracotta warmth against golden undertones.",
+      },
+      {
+        garmentId: "cream-crewneck-sweatshirt",
+        reason: "Warm cream brightens the face without washing you out.",
+      },
+      {
+        garmentId: "olive-tiered-dress",
+        reason: "Soft olive tiering keeps the warmth close to the face.",
+      },
+      {
+        garmentId: "charcoal-zip-jacket",
+        reason: "Charcoal grounds earthy warmth with quiet contrast.",
+      },
     ],
   },
   "cool-deep": {
@@ -141,6 +167,22 @@ export const COLOUR_PROFILES: Record<string, ColourProfile> = {
       {
         garmentId: "charcoal-zip-jacket",
         reason: "Charcoal gives clean contrast without the severity of pure black.",
+      },
+      {
+        garmentId: "navy-chino-trousers",
+        reason: "Deep navy tailoring holds its polish against cool depth.",
+      },
+      {
+        garmentId: "navy-shirt-dress",
+        reason: "Deep navy gives the same crisp cool depth as tailoring.",
+      },
+      {
+        garmentId: "cream-crewneck-sweatshirt",
+        reason: "Clean cream-white brightness lifts cool depth.",
+      },
+      {
+        garmentId: "charcoal-zip-joggers",
+        reason: "Soft charcoal keeps the palette grounded and cool.",
       },
     ],
   },
@@ -172,6 +214,10 @@ export const COLOUR_PROFILES: Record<string, ColourProfile> = {
         garmentId: "mid-blue-pull-on-jeans",
         reason: "Mid-blue keeps the palette fresh and light rather than heavy.",
       },
+      {
+        garmentId: "camel-cardigan",
+        reason: "Gentle camel warmth stays soft against light clarity.",
+      },
     ],
   },
   "cool-soft-summer": {
@@ -202,6 +248,22 @@ export const COLOUR_PROFILES: Record<string, ColourProfile> = {
         garmentId: "charcoal-zip-joggers",
         reason: "Soft charcoal grounds the outfit gently, without harsh contrast.",
       },
+      {
+        garmentId: "navy-chino-trousers",
+        reason: "Muted navy keeps cool harmony without glare.",
+      },
+      {
+        garmentId: "blush-floral-wrap-dress",
+        reason: "Dusty blush echoes cool rose softness.",
+      },
+      {
+        garmentId: "cream-crewneck-sweatshirt",
+        reason: "Soft cream keeps the look muted and bright.",
+      },
+      {
+        garmentId: "charcoal-zip-jacket",
+        reason: "Soft charcoal layers cool tones quietly.",
+      },
     ],
   },
 };
@@ -209,7 +271,7 @@ export const COLOUR_PROFILES: Record<string, ColourProfile> = {
 export const DEFAULT_PROFILE_ID = "warm-autumn";
 
 const DEMO_PROFILE_IDS: Record<string, string> = {
-  "wheelchair-model-1": "cool-deep",
+  "wheelchair-model-1": "warm-autumn",
   "seated-bench-model": "warm-autumn",
   "prosthetic-model": "soft-spring",
 };
@@ -224,7 +286,9 @@ export function profileForDemoModel(demoId: string): ColourProfile {
  * event, so switching models always changes the displayed tone and palette.
  */
 const DEMO_SKIN_TONES: Record<string, SkinTone> = {
-  "wheelchair-model-1": { hex: "#8D5A4E", label: "Cool medium" },
+  // Sampled from the well-lit face/forehead area of the demo photo —
+  // light-medium warm/neutral-olive, not shadow or lip tones.
+  "wheelchair-model-1": { hex: "#D4A882", label: "Warm light-medium" },
   "seated-bench-model": { hex: "#9C6B30", label: "Warm golden" },
   "prosthetic-model": { hex: "#E8B98F", label: "Light warm" },
 };
@@ -235,6 +299,47 @@ const PROFILE_FALLBACK_TONES: Record<string, SkinTone> = {
   "soft-spring": { hex: "#E8B98F", label: "Light warm" },
   "cool-soft-summer": { hex: "#C99B8A", label: "Cool light-medium" },
 };
+
+/**
+ * Presentation per demo model. Prosthetic-leg (trimmed beard) and
+ * Wheelchair (short dark hair) present masculine; Seated bench
+ * (shoulder-length locs, neutral tee/trousers) is left ambiguous, which
+ * safely prioritizes unisex staples.
+ */
+const DEMO_PRESENTATIONS: Record<string, StylePresentation> = {
+  "wheelchair-model-1": "masculine",
+  "seated-bench-model": "ambiguous",
+  "prosthetic-model": "masculine",
+};
+
+export function presentationForDemoModel(demoId: string): StylePresentation {
+  return DEMO_PRESENTATIONS[demoId] ?? "ambiguous";
+}
+
+const PRESENTATION_STYLES: Record<StylePresentation, readonly GarmentStyle[]> = {
+  masculine: ["menswear", "unisex"],
+  feminine: ["womenswear", "unisex"],
+  ambiguous: ["unisex"],
+};
+
+/**
+ * Filter a palette's candidate pool by style compatibility FIRST, then
+ * take the 2–3 best palette matches in authored order. Masculine
+ * presentations never receive dresses/skirts; ambiguous presentations
+ * receive unisex staples only.
+ */
+export function recommendPiecesFor(
+  profile: ColourProfile,
+  presentation: StylePresentation,
+): RecommendedPiece[] {
+  const allowed = PRESENTATION_STYLES[presentation];
+  return profile.pieces
+    .filter((piece) => {
+      const garment = GARMENTS.find((g) => g.id === piece.garmentId);
+      return garment !== undefined && allowed.includes(garment.style);
+    })
+    .slice(0, 3);
+}
 
 export function skinToneForDemoModel(demoId: string): SkinTone {
   const own = DEMO_SKIN_TONES[demoId];
@@ -320,6 +425,12 @@ async function sampleSkinAverage(
       let gSum = 0;
       let bSum = 0;
       let count = 0;
+      // Well-lit mid-tone subset (cheek/forehead): excludes dark shadow
+      // pixels and saturated red lip outliers from the skin average.
+      let wRSum = 0;
+      let wGSum = 0;
+      let wBSum = 0;
+      let wCount = 0;
       let cRSum = 0;
       let cGSum = 0;
       let cBSum = 0;
@@ -340,7 +451,17 @@ async function sampleSkinAverage(
           gSum += g;
           bSum += b;
           count += 1;
+          const lightness = 0.299 * r + 0.587 * g + 0.114 * b;
+          if (lightness >= 90 && lightness <= 225 && r - g <= 55) {
+            wRSum += r;
+            wGSum += g;
+            wBSum += b;
+            wCount += 1;
+          }
         }
+      }
+      if (wCount >= 40) {
+        return { r: wRSum / wCount, g: wGSum / wCount, b: wBSum / wCount };
       }
       if (count >= 40) {
         return { r: rSum / count, g: gSum / count, b: bSum / count };

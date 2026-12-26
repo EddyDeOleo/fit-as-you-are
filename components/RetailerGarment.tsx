@@ -55,6 +55,7 @@ export default function RetailerGarment({
         <img
           src={previewUrl}
           alt="Preview of the garment photo you uploaded"
+          data-retailer-thumb="true"
           className="mt-3 aspect-[4/5] w-full rounded-xl border border-soft bg-stone object-cover"
         />
       )}

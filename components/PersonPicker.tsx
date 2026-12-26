@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { DEMO_MODELS } from "@/lib/catalog";
 import type { PersonSource } from "@/lib/mode";
 
@@ -8,6 +9,9 @@ type PersonPickerProps = {
   source: PersonSource;
   demoId: string;
   onDemoChange: (id: string) => void;
+  /** Optional action (e.g. the sidebar collapse button) shown on the
+   *  same row as the title, aligned to the right. */
+  headerAction?: ReactNode;
 };
 
 function ModelOptions({
@@ -74,9 +78,12 @@ export default function PersonPicker(props: PersonPickerProps) {
 
   return (
     <fieldset>
-      <legend className="font-display text-2xl font-medium">
-        {variant === "retailer" ? "Seen on a demo model" : "Who is trying it on"}
-      </legend>
+      <div className="flex items-center justify-between gap-2">
+        <legend className="font-display text-2xl font-medium">
+          {variant === "retailer" ? "Seen on a demo model" : "Who is trying it on"}
+        </legend>
+        {props.headerAction}
+      </div>
 
       {variant === "consumer" && (
         <>

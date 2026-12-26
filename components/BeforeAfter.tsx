@@ -13,6 +13,9 @@ type BeforeAfterProps = {
   showHint?: boolean;
   /** One-shot sweep from 15% to 85% over ~2.5s (hero showcase choreography) */
   sweep?: boolean;
+  /** Sweep duration in ms (default 2500 for the hero; the studio reveal
+   *  passes ~700ms so a fresh result sweeps in quickly). */
+  sweepMs?: number;
   /** Lock the split (0 = all After, 100 = all Before); hides the slider and
    *  divider so a segmented control can drive the view without dragging. */
   lockedSplit?: number;
@@ -57,6 +60,7 @@ export default function BeforeAfter({
   autoPlay = false,
   showHint = true,
   sweep = false,
+  sweepMs = SWEEP_MS,
   lockedSplit,
   frameClassName,
   fit = "cover",
@@ -96,8 +100,8 @@ export default function BeforeAfter({
       const dt = now - last;
       last = now;
       if (sweep) {
-        sweepMsRef.current = Math.min(SWEEP_MS, sweepMsRef.current + dt);
-        const p = sweepMsRef.current / SWEEP_MS;
+        sweepMsRef.current = Math.min(sweepMs, sweepMsRef.current + dt);
+        const p = sweepMsRef.current / sweepMs;
         const ease = (q: number) => (q < 0.5 ? 2 * q * q : 1 - Math.pow(-2 * q + 2, 2) / 2);
         // 15% → 85% reveals the result, then settles back to a balanced 50%
         // so the rested frame still shows the transformation half-and-half.
@@ -111,7 +115,7 @@ export default function BeforeAfter({
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [animating, sweep]);
+  }, [animating, sweep, sweepMs]);
 
   const beforeBroken = brokenBeforeSrc === beforeSrc;
 

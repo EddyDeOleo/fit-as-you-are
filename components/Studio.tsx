@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import type { DragEvent, ReactNode } from "react";
 import AudioStylist from "./AudioStylist";
 import { useAccess } from "./AccessProvider";
@@ -203,11 +204,19 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
         : "Upload your photo or pick a seated demo model, choose a garment, and see the fit.";
   });
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  // Recent previews live in localStorage (see lib/recent-previews), so they
-  // survive garment switches and navigation between studio pages. Until the
-  // studio makes its own result/phase choice, the persisted active preview
-  // is shown as the current result (the home hero keeps its own showcase).
-  const { items: historyItems, activeId: activeHistoryId } = useRecentPreviews();
+  // Recent previews live in per-studio localStorage scopes (see
+  // lib/recent-previews): consumer try-ons and retailer previews never mix.
+  // Until the studio makes its own result/phase choice, the persisted
+  // active preview is shown as the current result.
+  const recentScope = mode === "consumer" ? "tryon" : "retailers";
+  const { items: historyItems, activeId: activeHistoryId } =
+    useRecentPreviews(recentScope);
+  const [recentMenuId, setRecentMenuId] = useState<string | null>(null);
+  const [menuPos, setMenuPos] = useState<{ left: number; top: number } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<
+    (typeof historyItems)[number] | null
+  >(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const persistedActivePreview =
     historyItems.find((item) => item.id === activeHistoryId) ?? null;
   // The persisted active preview may only surface while the current person
@@ -291,7 +300,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
         presentation: restored.presentation,
         profile: restored.profile,
       });
-      updateRecentPreviews((prev) => ({
+      updateRecentPreviews(recentScope, (prev) => ({
         items: prev.items.map((entry) =>
           entry.id === item.id && !entry.colorimetry
             ? { ...entry, colorimetry: restored }
@@ -349,16 +358,124 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
     } else if (item.beforeImageUrl) {
       void reanalyzeEntryColorimetry(item);
     }
+    // Restore the exact outfit worn in the photo: set the slots directly
+    // (not via applyOutfitPick, whose resetAttempt would clear the preview
+    // being restored). Legacy entries fall back to matching garment names.
+    const restoreGarmentIds =
+      item.garmentIds && item.garmentIds.length > 0
+        ? item.garmentIds
+        : item.garmentName
+            .split(" with ")
+            .map((part) => GARMENTS.find((g) => g.name === part.trim())?.id)
+            .filter((id): id is string => Boolean(id));
+    const restoreGarments = restoreGarmentIds
+      .map((id) => GARMENTS.find((g) => g.id === id))
+      .filter((g) => g !== undefined);
+    if (restoreGarments.length > 0) {
+      const full = restoreGarments.find((g) => g.slot === "full");
+      if (full) {
+        setFullId(full.id);
+        setTopId(null);
+        setBottomId(null);
+      } else {
+        const top = restoreGarments.find((g) => g.slot === "top");
+        const bottom = restoreGarments.find((g) => g.slot === "bottom");
+        if (top) setTopId(top.id);
+        if (bottom) setBottomId(bottom.id);
+        setFullId(null);
+      }
+    }
     setResultUrl(item.afterImageUrl || item.resultUrl);
-    updateRecentPreviews((prev) => ({ items: prev.items, activeId: item.id }));
+    updateRecentPreviews(recentScope, (prev) => ({ items: prev.items, activeId: item.id }));
     setPhase("success");
     setViewMode(loadStoredSettings().motor ? "after" : "compare");
     setAnnouncement(
       `Showing your earlier preview: ${item.garmentLabel} on ${item.modelLabel}. Use the comparison slider or press Listen for the full description.`,
     );
   }
+  /** Close the recent-card ⋮ menu on outside click or Escape. */
+  useEffect(() => {
+    if (!recentMenuId) return;
+    function onPointerDown(event: MouseEvent) {
+      const target = event.target as HTMLElement;
+      if (!target.closest(`[data-recent-menu="${recentMenuId}"]`)) {
+        setRecentMenuId(null);
+      }
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setRecentMenuId(null);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [recentMenuId]);
+
+  /** Save the rename modal's draft to this studio's history scope. */
+  function saveRename() {
+    if (!renameTarget) return;
+    const name = renameDraft.trim();
+    if (name && name !== renameTarget.garmentLabel) {
+      updateRecentPreviews(recentScope, (prev) => ({
+        items: prev.items.map((entry) =>
+          entry.id === renameTarget.id
+            ? { ...entry, garmentName: name, garmentLabel: name }
+            : entry,
+        ),
+        activeId: prev.activeId,
+      }));
+    }
+    setRenameTarget(null);
+  }
+
+  // Rename modal / recent-card ⋮ menu: lock background scroll while
+  // either is open (compensating for the hidden scrollbar so the page
+  // doesn't jump) and close on Escape.
+  useEffect(() => {
+    if (!renameTarget && !recentMenuId) return;
+    const body = document.body;
+    const prevOverflow = body.style.overflow;
+    const prevPaddingRight = body.style.paddingRight;
+    const scrollbarWidth =
+      window.innerWidth - document.documentElement.clientWidth;
+    body.style.overflow = "hidden";
+    if (scrollbarWidth > 0) {
+      body.style.paddingRight = `${scrollbarWidth}px`;
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      if (renameTarget) setRenameTarget(null);
+      else setRecentMenuId(null);
+    }
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      body.style.overflow = prevOverflow;
+      body.style.paddingRight = prevPaddingRight;
+    };
+  }, [renameTarget, recentMenuId]);
+
+  /** Delete a saved look; deleting the active one resets the viewer clean. */
+  function deleteRecentItem(item: (typeof historyItems)[number]) {
+    const wasActive = item.id === activeHistoryId;
+    updateRecentPreviews(recentScope, (prev) => ({
+      items: prev.items.filter((entry) => entry.id !== item.id),
+      activeId: prev.activeId === item.id ? null : prev.activeId,
+    }));
+    setRecentMenuId(null);
+    if (wasActive) {
+      resetAttempt();
+      setAnnouncement(standardAnnouncement());
+    }
+  }
+
   const [canvasDrag, setCanvasDrag] = useState(false);
   const [toastDismissed, setToastDismissed] = useState<string | null>(null);
+  // Bumped on each finished generation so the Compare slider plays its
+  // one-shot reveal sweep for the fresh result.
+  const [revealSweepId, setRevealSweepId] = useState(0);
   const [toastClosing, setToastClosing] = useState(false);
   const toastTimerRef = useRef<number | undefined>(undefined);
 
@@ -373,6 +490,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
   );
   const sidebarOpen = sidebarChoice ?? !smallScreen;
   const openControlsRef = useRef<HTMLButtonElement>(null);
+  const openControlsRailRef = useRef<HTMLButtonElement>(null);
   const hideControlsRef = useRef<HTMLButtonElement>(null);
 
   const requestIdRef = useRef<string | null>(null);
@@ -413,6 +531,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
           <img
             src={garment.imageSrc}
             alt=""
+            data-garment-thumb={garment.id}
             className="h-16 w-12 shrink-0 rounded bg-stone object-cover"
           />
           <div className="min-w-0 flex-1">
@@ -529,7 +648,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
 
   function revokePersonPreviewIfUnreferenced(url: string | null) {
     if (!url) return;
-    const referenced = getRecentPreviewsSnapshot().items.some(
+    const referenced = getRecentPreviewsSnapshot(recentScope).items.some(
       (item) => item.beforeImageUrl === url,
     );
     if (!referenced) URL.revokeObjectURL(url);
@@ -537,10 +656,18 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
 
   useEffect(() => {
     return () => {
-      revokePersonPreviewIfUnreferenced(personPreviewRef.current);
+      const url = personPreviewRef.current;
+      if (
+        url &&
+        !getRecentPreviewsSnapshot(recentScope).items.some(
+          (item) => item.beforeImageUrl === url,
+        )
+      ) {
+        URL.revokeObjectURL(url);
+      }
       if (retailerPreviewRef.current) URL.revokeObjectURL(retailerPreviewRef.current);
     };
-  }, []);
+  }, [recentScope]);
 
   // Error toast auto-dismisses after 8s (the close button dismisses sooner).
   useEffect(() => {
@@ -549,10 +676,19 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
     return () => clearTimeout(timer);
   }, [errorMessage, phase]);
 
+  /** Focus whichever reopen control is currently visible: the collapsed
+   *  rail's » button on desktop, the main-column button on small screens. */
+  function focusOpenControls() {
+    const rail = openControlsRailRef.current;
+    const target =
+      rail && rail.offsetParent !== null ? rail : openControlsRef.current;
+    target?.focus();
+  }
+
   function closeSidebar() {
     setSidebarChoice(false);
     // The reopen button mounts with the closed state — move focus to it.
-    setTimeout(() => openControlsRef.current?.focus(), 0);
+    setTimeout(focusOpenControls, 0);
   }
 
   function openSidebar() {
@@ -584,7 +720,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       setSidebarChoice(false);
-      setTimeout(() => openControlsRef.current?.focus(), 0);
+      setTimeout(focusOpenControls, 0);
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -660,7 +796,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
    *  never reappear paired with a different Before after navigation. Called
    *  only from manual model/photo changes (event handlers). */
   function clearActivePreview() {
-    updateRecentPreviews((prev) => ({ items: prev.items, activeId: null }));
+    updateRecentPreviews(recentScope, (prev) => ({ items: prev.items, activeId: null }));
   }
 
   /** Standard instruction text, restored whenever a manual person change
@@ -712,7 +848,27 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
   if (appliedGarmentId !== initialGarmentId) {
     setAppliedGarmentId(initialGarmentId);
     const garment = GARMENTS.find((g) => g.id === initialGarmentId);
-    if (garment) applyOutfitPick(garment.slot, garment.id);
+    if (garment) {
+      // Inline the slot + reset updates (applyOutfitPick also touches a ref
+      // via resetAttempt, which must not run during render).
+      if (garment.slot === "full") {
+        setFullId(garment.id);
+        setTopId(null);
+        setBottomId(null);
+      } else if (garment.slot === "top") {
+        setTopId(garment.id);
+        setFullId(null);
+      } else {
+        setBottomId(garment.id);
+        setFullId(null);
+      }
+      setResultUrl(null);
+      setResultBlurred(false);
+      setViewMode("compare");
+      setErrorMessage(null);
+      if (phase !== "working") setPhase("idle");
+      setAnnouncement(`${garment.name} selected. Press See it on me when you're ready.`);
+    }
   }
 
   function removeFromSlot(slot: GarmentSlot) {
@@ -812,6 +968,127 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
     return null;
   }
 
+  const previewCanvasRef = useRef<HTMLDivElement>(null);
+
+  /**
+   * Signature "garment fly-to-model": cut-out copies of the outfit
+   * thumbnails lift off Your outfit, arc slowly across to the preview
+   * canvas (top → upper torso first, bottom → legs staggered 160ms
+   * behind), scaling up mid-flight for readability before dissolving
+   * into the generating shimmer (~1400ms). The ghost is a bare <img>
+   * appended straight to <body> (same stacking context as the preview —
+   * no wrapper, will-change, or isolation in between) with
+   * mix-blend-mode:multiply plus a contrast/brightness lift that pushes
+   * the garment photo's off-white background to pure white, so only the
+   * silhouette floats. Skipped under reduced motion
+   * (system preference or the Accessibility pause-motion setting);
+   * ghost elements are always removed on finish (plus a timeout backstop).
+   */
+  function flyGarmentThumbs() {
+    if (typeof window === "undefined") return;
+    const reduced =
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+      document.documentElement.classList.contains("a11y-seizure-safe");
+    if (reduced) return;
+    const target = previewCanvasRef.current?.getBoundingClientRect();
+    if (!target) return;
+    type FlySource = {
+      el: Element;
+      src: string;
+      /** Landing spot as a fraction of the preview height. */
+      zoneY: number;
+      delay: number;
+      tilt: number;
+    };
+    const sources: FlySource[] = [];
+    if (mode === "consumer") {
+      const pieces: Array<{ garment: Garment; zoneY: number; delay: number; tilt: number }> = [];
+      if (topGarment) pieces.push({ garment: topGarment, zoneY: 0.36, delay: 0, tilt: -2 });
+      if (fullGarment) pieces.push({ garment: fullGarment, zoneY: 0.5, delay: 0, tilt: 0 });
+      if (bottomGarment) pieces.push({ garment: bottomGarment, zoneY: 0.68, delay: 160, tilt: 2 });
+      for (const piece of pieces) {
+        const el = document.querySelector(`[data-garment-thumb="${piece.garment.id}"]`);
+        if (el) {
+          sources.push({ el, src: piece.garment.imageSrc, zoneY: piece.zoneY, delay: piece.delay, tilt: piece.tilt });
+        }
+      }
+    } else {
+      const el = document.querySelector("[data-retailer-thumb]");
+      const src = el instanceof HTMLImageElement ? el.currentSrc || el.src : "";
+      if (el && src) sources.push({ el, src, zoneY: 0.5, delay: 0, tilt: 0 });
+    }
+    if (sources.length === 0) return;
+    const targetCenterX = target.left + target.width / 2;
+    sources.forEach((source) => {
+      const rect = source.el.getBoundingClientRect();
+      if (rect.width === 0) return;
+      const targetCenterY = target.top + target.height * source.zoneY;
+      const ghost = document.createElement("img");
+      ghost.src = source.src;
+      ghost.alt = "";
+      ghost.setAttribute("aria-hidden", "true");
+      ghost.style.cssText = [
+        "position:fixed",
+        `left:${rect.left}px`,
+        `top:${rect.top}px`,
+        `width:${rect.width}px`,
+        `height:${rect.height}px`,
+        "object-fit:cover",
+        "background:transparent",
+        "border:0",
+        "padding:0",
+        "margin:0",
+        "box-shadow:none",
+        "filter:contrast(1.08) brightness(1.04)",
+        "mix-blend-mode:multiply",
+        "pointer-events:none",
+        "z-index:80",
+      ].join(";");
+      document.body.appendChild(ghost);
+      const dx = targetCenterX - (rect.left + rect.width / 2);
+      const dy = targetCenterY - (rect.top + rect.height / 2);
+      const cleanup = () => ghost.remove();
+      try {
+        const animation = ghost.animate(
+          [
+            { transform: "translate(0px, 0px) scale(1) rotate(0deg)", opacity: 1 },
+            {
+              transform: `translate(${dx * 0.5}px, ${dy * 0.5 - 72}px) scale(1.45) rotate(${source.tilt}deg)`,
+              opacity: 1,
+              offset: 0.45,
+            },
+            {
+              transform: `translate(${dx * 0.86}px, ${dy * 0.86}px) scale(1.1) rotate(0deg)`,
+              opacity: 1,
+              offset: 0.79,
+            },
+            {
+              transform: `translate(${dx}px, ${dy}px) scale(1.02) rotate(0deg)`,
+              opacity: 0,
+            },
+          ],
+          {
+            duration: 1400,
+            delay: source.delay,
+            easing: "cubic-bezier(0.16, 1, 0.3, 1)",
+            fill: "backwards",
+          },
+        );
+        animation.onfinish = cleanup;
+      } catch {
+        cleanup();
+        return;
+      }
+      window.setTimeout(cleanup, 1400 + source.delay + 150);
+    });
+  }
+
+  /** Primary CTA: fly the outfit first when generation will actually run. */
+  function handlePrimaryAction() {
+    if (!prerequisiteProblem()) flyGarmentThumbs();
+    void startTryOn();
+  }
+
   async function startTryOn(opts?: { consentOverride?: boolean }) {
     // Consent is asked here — on the first live action — never as a banner.
     if (!consentGiven && !opts?.consentOverride) {
@@ -837,11 +1114,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
     setPhase("working");
     setErrorMessage(null);
     setResultUrl(null);
-    setAnnouncement(
-      mode === "consumer" && outfit.length === 2
-        ? "Applying your outfit (2 pieces) — this can take a little longer."
-        : "Sending your photo and garment to the try-on service.",
-    );
+    setAnnouncement("Generating your try-on preview…");
 
     const isStale = () => attemptRef.current !== attempt;
 
@@ -889,11 +1162,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
         throw new Error(created.error ?? "We couldn't start that preview. Please try again.");
       }
 
-      setAnnouncement(
-        mode === "consumer" && outfit.length === 2
-          ? "Applying your outfit (2 pieces). This usually takes a little longer — we'll let you know when it's ready."
-          : "Generating your virtual try-on. This usually takes 20–30 seconds. We'll let you know when it's ready.",
-      );
+      setAnnouncement("Generating your try-on preview…");
 
       const deadline = deadlineFromNow(150_000);
       while (nowMs() < deadline) {
@@ -925,6 +1194,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
           setResultBlurred(true);
           setTimeout(() => setResultBlurred(false), 120);
           setPhase("success");
+          setRevealSweepId((n) => n + 1);
           // Motor-impairment profile: land straight on the finished look.
           setViewMode(loadStoredSettings().motor ? "after" : "compare");
           const what =
@@ -976,7 +1246,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
             }
             if (isStale()) return;
           }
-          updateRecentPreviews((prev) => ({
+          updateRecentPreviews(recentScope, (prev) => ({
             items: [
               {
                 id: historyId,
@@ -987,15 +1257,15 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                 afterImageUrl: newResultUrl,
                 modelId: captureModelId,
                 garmentName: what,
+                garmentIds:
+                  mode === "consumer" ? outfit.map((g) => g.id) : undefined,
                 colorimetry: captureColorimetry,
               },
               ...prev.items.filter((item) => item.resultUrl !== newResultUrl),
             ].slice(0, 8),
             activeId: historyId,
           }));
-          setAnnouncement(
-            `Your preview is ready: ${what}, shown on the seated photo. Generated with AI. Use the comparison slider or press Listen for the full description.`,
-          );
+          setAnnouncement("Your preview is ready.");
           // A finished preview refreshes the assistant's colour match.
           if (personSource === "demo") {
             const tone = skinToneForDemoModel(demoId || DEMO_MODELS[0].id);
@@ -1046,7 +1316,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
   const showToast =
     phase === "error" && errorMessage !== null && toastDismissed !== errorMessage;
   const tryHint = working
-    ? "Making your preview"
+    ? "Generating your preview…"
     : (prerequisiteProblem() ??
       "Ready when you are — about 20–30 seconds. Failed previews aren't charged.");
 
@@ -1106,33 +1376,32 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
               <div
                 className={`${sidebarOpen ? "block" : "hidden"} h-full w-full space-y-6 overflow-y-auto px-4 pb-24 pt-4 lg:w-[340px]`}
               >
-                <div className="flex justify-end">
-                  <button
-                    ref={hideControlsRef}
-                    type="button"
-                    onClick={closeSidebar}
-                    aria-expanded={sidebarOpen}
-                    aria-controls="studio-controls"
-                    className="inline-flex items-center justify-center rounded-lg border border-inputline bg-white px-2.5 py-2 font-bold shadow-[0_1px_3px_rgba(25,20,16,0.06)] transition-colors duration-150 hover:bg-stone"
-                  >
-                    <svg
-                      aria-hidden="true"
-                      viewBox="0 0 24 24"
-                      className="h-4 w-4"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    >
-                      <path d="m11 7-5 5 5 5" />
-                      <path d="m18 7-5 5 5 5" />
-                    </svg>
-                    <span className="sr-only">Hide controls</span>
-                  </button>
-                </div>
-
                 <PersonPicker
+                  headerAction={
+                    <button
+                      ref={hideControlsRef}
+                      type="button"
+                      onClick={closeSidebar}
+                      aria-expanded={sidebarOpen}
+                      aria-controls="studio-controls"
+                      className="inline-flex shrink-0 items-center justify-center rounded-lg border border-inputline bg-white px-2.5 py-2 font-bold shadow-[0_1px_3px_rgba(25,20,16,0.06)] transition-colors duration-150 hover:bg-stone"
+                    >
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        className="h-4 w-4"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="m11 7-5 5 5 5" />
+                        <path d="m18 7-5 5 5 5" />
+                      </svg>
+                      <span className="sr-only">Hide controls</span>
+                    </button>
+                  }
                   variant={mode}
                   source={personSource}
                   demoId={demoId}
@@ -1172,34 +1441,141 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                   ) : (
                     <ul className="mt-3 space-y-2">
                       {historyItems.map((item) => (
-                        <li key={item.id}>
+                        <li key={item.id} className="group relative">
                           <button
-                            type="button"
-                            onClick={() => restoreHistoryItem(item)}
-                            disabled={working}
-                            aria-label={`Show preview: ${item.garmentLabel} on ${item.modelLabel}`}
-                            aria-current={item.id === activeHistoryId ? "true" : undefined}
-                            className={`flex w-full items-center gap-2.5 rounded-lg border bg-white p-1.5 text-left shadow-sm transition-colors duration-150 hover:border-[#6B5E3F] disabled:cursor-not-allowed disabled:opacity-60 ${
-                              item.id === activeHistoryId
-                                ? "border-[#6B5E3F] ring-2 ring-[#6B5E3F]"
-                                : "border-[#E5E0D8]"
-                            }`}
-                          >
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={item.resultUrl}
-                              alt=""
-                              className="h-11 w-9 shrink-0 rounded border border-[#E5E0D8] object-cover"
-                            />
-                            <span className="min-w-0">
-                              <span className="block truncate text-sm font-bold text-ink">
-                                {item.garmentLabel}
+                              type="button"
+                              onClick={() => restoreHistoryItem(item)}
+                              disabled={working}
+                              aria-label={`Show preview: ${item.garmentLabel} on ${item.modelLabel}`}
+                              aria-current={item.id === activeHistoryId ? "true" : undefined}
+                              className={`flex w-full items-center gap-2.5 rounded-lg border bg-white p-1.5 pr-8 text-left shadow-sm outline-none transition-colors duration-150 hover:border-[#6B5E3F] focus-visible:ring-1 focus-visible:ring-[#6B5E3F] disabled:cursor-not-allowed disabled:opacity-60 ${
+                                item.id === activeHistoryId
+                                  ? "border-[#6B5E3F]"
+                                  : "border-black/10"
+                              }`}
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={item.resultUrl}
+                                alt=""
+                                className="h-11 w-9 shrink-0 rounded border border-[#E5E0D8] object-cover"
+                              />
+                              <span className="min-w-0 border-0 outline-none ring-0">
+                                <span className="block truncate text-sm font-bold text-ink">
+                                  {item.garmentLabel}
+                                </span>
+                                <span className="block truncate text-xs text-muted">
+                                  {item.modelLabel}
+                                </span>
                               </span>
-                              <span className="block truncate text-xs text-muted">
-                                {item.modelLabel}
-                              </span>
-                            </span>
                           </button>
+                          <div
+                            data-recent-menu={item.id}
+                            className="absolute inset-y-0 right-2 flex items-center"
+                          >
+                            <button
+                              type="button"
+                              disabled={working}
+                              aria-label={`More actions for ${item.garmentLabel}`}
+                              aria-haspopup="menu"
+                              aria-expanded={recentMenuId === item.id}
+                              onMouseDown={(e) => {
+                                // Keep the click from moving focus (and
+                                // auto-scrolling the sidebar) to the button.
+                                e.preventDefault();
+                              }}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                if (recentMenuId === item.id) {
+                                  setRecentMenuId(null);
+                                  return;
+                                }
+                                const rect =
+                                  e.currentTarget.getBoundingClientRect();
+                                const menuWidth = 144;
+                                const left =
+                                  rect.right + 8 + menuWidth <=
+                                  window.innerWidth - 8
+                                    ? rect.right + 8
+                                    : Math.max(8, rect.left - menuWidth - 8);
+                                setMenuPos({
+                                  left,
+                                  top: Math.max(
+                                    48,
+                                    Math.min(
+                                      rect.top + rect.height / 2,
+                                      window.innerHeight - 48,
+                                    ),
+                                  ),
+                                });
+                                setRecentMenuId(item.id);
+                              }}
+                              className={`flex h-7 w-7 items-center justify-center rounded-full border-0 bg-transparent text-ink outline-none transition-opacity duration-150 hover:bg-stone focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-[#6B5E3F] group-focus-within:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-0 ${
+                                recentMenuId === item.id ? "opacity-100" : "opacity-0"
+                              }`}
+                            >
+                              <svg
+                                aria-hidden="true"
+                                viewBox="0 0 24 24"
+                                className="h-4 w-4"
+                                fill="currentColor"
+                              >
+                                <circle cx="12" cy="5" r="1.8" />
+                                <circle cx="12" cy="12" r="1.8" />
+                                <circle cx="12" cy="19" r="1.8" />
+                              </svg>
+                            </button>
+                            {recentMenuId === item.id &&
+                              menuPos &&
+                              createPortal(
+                                <div
+                                  ref={(el) => {
+                                    el
+                                      ?.querySelector<HTMLButtonElement>(
+                                        '[role="menuitem"]',
+                                      )
+                                      ?.focus({ preventScroll: true });
+                                  }}
+                                  role="menu"
+                                  aria-label="Preview actions"
+                                  data-recent-menu={item.id}
+                                  style={{
+                                    left: menuPos.left,
+                                    top: menuPos.top,
+                                  }}
+                                  className="fixed z-50 w-36 -translate-y-1/2 rounded-xl border border-[#E5E0D8] bg-white p-1 shadow-xl"
+                                >
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      setRecentMenuId(null);
+                                      setRenameDraft(item.garmentLabel);
+                                      setRenameTarget(item);
+                                    }}
+                                    className="block w-full rounded-lg px-3 py-2 text-left text-sm font-bold text-ink transition-colors duration-150 hover:bg-stone"
+                                  >
+                                    Rename
+                                  </button>
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      deleteRecentItem(item);
+                                    }}
+                                    className="block w-full rounded-lg px-3 py-2 text-left text-sm font-bold text-red-700 transition-colors duration-150 hover:bg-stone"
+                                  >
+                                    Delete
+                                  </button>
+                                </div>,
+                                document.body,
+                              )}
+                          </div>
                         </li>
                       ))}
                     </ul>
@@ -1214,6 +1590,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                 }`}
               >
                 <button
+                  ref={openControlsRailRef}
                   type="button"
                   onClick={openSidebar}
                   aria-label="Open controls"
@@ -1296,6 +1673,8 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
             <div className="min-w-0 flex-1 px-4 pb-6 pt-5 sm:px-6 lg:px-10 lg:pb-8 lg:pt-5">
               {header}
               <div className="flex items-center gap-3">
+                {/* Small screens only (lg:hidden): on desktop the collapsed
+                    rail's » button already reopens controls in the same spot. */}
                 {!sidebarOpen && (
                   <button
                     ref={openControlsRef}
@@ -1303,7 +1682,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                     onClick={openSidebar}
                     aria-expanded={sidebarOpen}
                     aria-controls="studio-controls"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-inputline bg-white px-3 py-1.5 text-sm font-bold shadow-[0_1px_3px_rgba(25,20,16,0.06)] transition-colors duration-150 hover:bg-stone"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-inputline bg-white px-3 py-1.5 text-sm font-bold shadow-[0_1px_3px_rgba(25,20,16,0.06)] transition-colors duration-150 hover:bg-stone lg:hidden"
                   >
                     <svg
                       aria-hidden="true"
@@ -1333,6 +1712,7 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                 className={`w-full min-w-0 transition-[max-width] duration-300 ease-in-out motion-reduce:transition-none ${canvasMaxWidth}`}
               >
               <div
+                ref={previewCanvasRef}
                 className={`mt-4 w-full transition-[max-width] duration-300 ease-in-out motion-reduce:transition-none ${canvasMaxWidth}`}
               >
                 
@@ -1363,13 +1743,10 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                 {working ? (
                   <div className="relative flex h-[380px] max-h-[55vh] w-full items-center justify-center overflow-hidden rounded-xl border border-soft bg-[#F4F1EA] shadow-sm sm:h-[520px]">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={beforeSrc} alt="" className="absolute inset-0 h-full w-full scale-105 object-contain blur-md" />
-                    <div aria-hidden="true" className="absolute inset-0 bg-gradient-to-r from-transparent via-white/25 to-transparent motion-safe:animate-pulse" />
-                    <span className="absolute bottom-3 left-3 rounded-md bg-paper/95 px-3 py-1.5 font-bold shadow-sm">
-                      {mode === "consumer" && outfit.length === 2
-                        ? "Applying your outfit (2 pieces)…"
-                        : "Generating your virtual try-on…"}
-                    </span>
+                    <img src={beforeSrc} alt="" className="absolute inset-0 h-full w-full object-contain opacity-90" />
+                    <div aria-hidden="true" className="absolute inset-0 backdrop-blur-[2px]" />
+                    <div aria-hidden="true" className="absolute inset-0 bg-[#FAF8F5]/15" />
+                    <div aria-hidden="true" className="faya-shimmer absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-[#6B5E3F]/15 to-transparent" />
                   </div>
                 ) : viewerAfterSrc ? (
                   <div className="relative">
@@ -1381,10 +1758,13 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
                         }`}
                       >
                         <BeforeAfter
+                          key={revealSweepId}
                           beforeSrc={viewerBeforeSrc}
                           beforeAlt={beforeAlt}
                           afterSrc={viewerAfterSrc}
                           afterAlt={afterAlt}
+                          sweep={revealSweepId > 0 && viewMode === "compare"}
+                          sweepMs={700}
                           lockedSplit={
                             viewMode === "before" ? 100 : viewMode === "after" ? 0 : undefined
                           }
@@ -1529,16 +1909,29 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
               >
                 <button
                   type="button"
-                  onClick={() => void startTryOn()}
+                  onClick={handlePrimaryAction}
                   disabled={working}
                   aria-describedby="try-on-hint"
-                  className="flex-1 rounded-lg bg-accent px-6 py-4 text-xl font-bold text-white shadow-sm transition-colors duration-150 hover:bg-accent-deep disabled:cursor-wait disabled:opacity-70"
+                  className="inline-flex flex-1 items-center justify-center gap-2.5 rounded-lg bg-accent px-6 py-4 text-xl font-bold text-white shadow-sm transition-colors duration-150 hover:bg-accent-deep disabled:cursor-wait disabled:opacity-70"
                 >
-                  {working
-                    ? "Making your preview"
-                    : mode === "retailer"
-                      ? "Preview this garment"
-                      : "See it on me"}
+                  {working ? (
+                    <>
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        className="h-5 w-5 shrink-0 animate-spin motion-reduce:animate-none"
+                      >
+                        <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.25" strokeWidth="3" />
+                        <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="3" strokeLinecap="round" />
+                      </svg>
+                      Generating…
+                    </>
+                  ) : mode === "retailer" ? (
+                    "Preview this garment"
+                  ) : (
+                    "See it on me"
+                  )}
                 </button>
                 {mode === "retailer" && resultUrl && !working && (
                   <button
@@ -1747,7 +2140,16 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
               <line x1="12" y1="8" x2="12" y2="12" />
               <line x1="12" y1="16" x2="12.01" y2="16" />
             </svg>
-            <p className="flex-1 font-bold text-accent-deep">{errorMessage}</p>
+            <div className="flex-1">
+              <p className="font-bold text-accent-deep">{errorMessage}</p>
+              <button
+                type="button"
+                onClick={handlePrimaryAction}
+                className="mt-2 rounded-full bg-accent px-3.5 py-1.5 text-sm font-bold text-white shadow-sm transition-colors duration-150 hover:bg-accent-deep"
+              >
+                Try again
+              </button>
+            </div>
             <button
               type="button"
               onClick={closeToast}
@@ -1780,6 +2182,67 @@ export default function Studio({ fixedMode, initialGarmentId, header }: StudioPr
         onRemove={removeFromSlot}
         onClose={closePicker}
       />
+
+      {renameTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setRenameTarget(null);
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rename-preview-title"
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveRename();
+            }}
+            className="w-full max-w-sm rounded-2xl border border-black/10 bg-[#FAF8F5] p-6 shadow-xl"
+          >
+            <h3
+              id="rename-preview-title"
+              className="text-lg font-semibold text-[#1A1817]"
+            >
+              Rename preview
+            </h3>
+            <label htmlFor="rename-preview-input" className="sr-only">
+              Preview name
+            </label>
+            <input
+              id="rename-preview-input"
+              autoFocus
+              value={renameDraft}
+              maxLength={60}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              className="mt-4 w-full rounded-xl border border-black/15 bg-white px-4 py-2.5 text-[#1A1817] outline-none ring-0 [box-shadow:none]! [outline:none]! focus:border-[#6B5E3F] focus:ring-0"
+            />
+            <p aria-hidden="true" className="mt-1.5 text-right text-xs text-muted">
+              {renameDraft.length}/60
+            </p>
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenameTarget(null)}
+                className="rounded-full px-4 py-2 text-sm font-bold text-ink transition-colors duration-150 hover:bg-stone"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  !renameDraft.trim() ||
+                  renameDraft.trim() === renameTarget.garmentLabel
+                }
+                className="rounded-full bg-[#6B5E3F] px-4 py-2 text-sm font-bold text-white transition-opacity duration-150 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Rename
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       <ConsentNotice
         open={consentOpen}

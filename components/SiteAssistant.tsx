@@ -635,7 +635,7 @@ export default function SiteAssistant() {
 
         <form
           onSubmit={handleSubmit}
-          className="mx-4 mb-3 mt-3 rounded-2xl border border-[#E5E0D8] bg-white p-3 shadow-sm transition-colors focus-within:border-[#6B5E3F]"
+          className="mx-4 mb-3 mt-3 rounded-2xl border border-black/10 bg-white p-3 shadow-sm transition-colors focus-within:border-[#6B5E3F]"
         >
           <label htmlFor="assistant-input" className="sr-only">
             Message the FitAsYouAre Assistant
@@ -654,7 +654,7 @@ export default function SiteAssistant() {
             placeholder="Message..."
             rows={2}
             aria-busy={loading}
-            className="w-full resize-none border-0 bg-transparent text-base outline-none placeholder:text-[#8C857B] focus:outline-none"
+            className="w-full resize-none border-0 bg-transparent text-base outline-none ring-0 [outline:none]! placeholder:text-[#8C857B] focus:border-0 focus:outline-none focus:ring-0"
           />
           <div className="flex items-center justify-between pt-2">
             <div className="flex items-center gap-1">

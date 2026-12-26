@@ -98,7 +98,7 @@ export default function AccessGate({ unlocked, onUnlocked }: AccessGateProps) {
               value={code}
               onChange={(e) => setCode(e.target.value)}
               aria-describedby="access-code-hint"
-              className="h-12 min-w-0 flex-1 rounded-lg border border-inputline bg-white px-4 text-base"
+              className="h-12 min-w-0 flex-1 rounded-lg border border-inputline bg-white px-4 text-base transition-colors duration-150 focus:border-[#6B5E3F]"
             />
             <button
               type="submit"

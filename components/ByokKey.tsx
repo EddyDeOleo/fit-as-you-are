@@ -93,7 +93,7 @@ export default function ByokKey() {
                 ? "Saved for this session — type to replace it"
                 : "clothsy_live_…"
             }
-            className="mt-1.5 w-full rounded-lg border border-inputline bg-white px-3 py-2"
+            className="mt-1.5 w-full rounded-lg border border-inputline bg-white px-3 py-2 transition-colors duration-150 focus:border-[#6B5E3F]"
           />
           <p className="mt-1.5 text-sm text-muted">
             Stored only in this tab, never shared. Our server uses it for your

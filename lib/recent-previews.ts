@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { DEMO_MODELS } from "@/lib/catalog";
 import type { ColourProfile, StylePresentation } from "@/lib/colorimetry";
 
@@ -35,21 +35,72 @@ export type RecentPreview = {
   /** Demo model the preview was generated on; null for uploaded photos. */
   modelId: string | null;
   garmentName: string;
+  /** Catalog garment IDs worn in this preview (consumer entries). */
+  garmentIds?: string[];
   /** Colorimetry analyzed for this preview's person (newer entries). */
   colorimetry?: SavedColorimetry;
 };
 
-const HISTORY_KEY = "faya.recent-previews.v1";
-const ACTIVE_KEY = "faya.recent-previews.active.v1";
-const HISTORY_EVENT = "faya-recent-previews-changed";
+/** Independent history per studio: shopper try-ons never leak into the
+ *  retailer studio (and vice versa). */
+export type RecentScope = "tryon" | "retailers";
+
+const SCOPE_KEYS: Record<RecentScope, { history: string; active: string }> = {
+  tryon: {
+    history: "faya_recent_previews_tryon",
+    active: "faya_recent_previews_tryon:active",
+  },
+  retailers: {
+    history: "faya_recent_previews_retailers",
+    active: "faya_recent_previews_retailers:active",
+  },
+};
+
+const LEGACY_HISTORY_KEY = "faya.recent-previews.v1";
+const LEGACY_ACTIVE_KEY = "faya.recent-previews.active.v1";
+
+function historyEvent(scope: RecentScope): string {
+  return `faya-recent-previews-changed:${scope}`;
+}
+
+/** One-time move of the pre-split shared history into the try-on scope. */
+function migrateLegacyRecentsToTryOn(): void {
+  try {
+    const legacy = window.localStorage.getItem(LEGACY_HISTORY_KEY);
+    if (!legacy) return;
+    if (!window.localStorage.getItem(SCOPE_KEYS.tryon.history)) {
+      window.localStorage.setItem(SCOPE_KEYS.tryon.history, legacy);
+      const legacyActive = window.localStorage.getItem(LEGACY_ACTIVE_KEY);
+      if (legacyActive) {
+        window.localStorage.setItem(SCOPE_KEYS.tryon.active, legacyActive);
+      }
+    }
+    window.localStorage.removeItem(LEGACY_HISTORY_KEY);
+    window.localStorage.removeItem(LEGACY_ACTIVE_KEY);
+  } catch {
+    // Storage unavailable: nothing to migrate.
+  }
+}
+
+if (typeof window !== "undefined") migrateLegacyRecentsToTryOn();
 
 export const MAX_RECENT_PREVIEWS = 8;
 
 const EMPTY: RecentPreview[] = [];
-let cacheRaw: string | null | undefined;
-let cacheValue: RecentPreview[] = EMPTY;
-let activeCacheRaw: string | null | undefined;
-let activeCacheValue: string | null = null;
+const historyCaches: Record<
+  RecentScope,
+  { raw: string | null | undefined; value: RecentPreview[] }
+> = {
+  tryon: { raw: undefined, value: EMPTY },
+  retailers: { raw: undefined, value: EMPTY },
+};
+const activeCaches: Record<
+  RecentScope,
+  { raw: string | null | undefined; value: string | null }
+> = {
+  tryon: { raw: undefined, value: null },
+  retailers: { raw: undefined, value: null },
+};
 
 /**
  * Validate and normalize a stored entry. Entries saved before the
@@ -132,48 +183,56 @@ function normalizeRecentPreview(value: unknown): RecentPreview | null {
         ? item.modelId
         : (legacyModel?.id ?? null),
     garmentName,
+    garmentIds: Array.isArray(item.garmentIds)
+      ? item.garmentIds.filter(
+          (id): id is string => typeof id === "string" && id.length > 0,
+        )
+      : undefined,
     colorimetry: normalizeColorimetry(item.colorimetry),
   };
 }
 
-function subscribeRecentPreviews(onChange: () => void) {
+function subscribeRecentPreviews(scope: RecentScope, onChange: () => void) {
+  const eventName = historyEvent(scope);
   window.addEventListener("storage", onChange);
-  window.addEventListener(HISTORY_EVENT, onChange);
+  window.addEventListener(eventName, onChange);
   return () => {
     window.removeEventListener("storage", onChange);
-    window.removeEventListener(HISTORY_EVENT, onChange);
+    window.removeEventListener(eventName, onChange);
   };
 }
 
-function getHistorySnapshot(): RecentPreview[] {
+function getHistorySnapshot(scope: RecentScope): RecentPreview[] {
+  const cache = historyCaches[scope];
   try {
-    const raw = window.localStorage.getItem(HISTORY_KEY);
-    if (raw === cacheRaw) return cacheValue;
-    cacheRaw = raw;
+    const raw = window.localStorage.getItem(SCOPE_KEYS[scope].history);
+    if (raw === cache.raw) return cache.value;
+    cache.raw = raw;
     if (!raw) {
-      cacheValue = EMPTY;
+      cache.value = EMPTY;
     } else {
       const parsed: unknown = JSON.parse(raw);
-      cacheValue = Array.isArray(parsed)
+      cache.value = Array.isArray(parsed)
         ? parsed
             .map(normalizeRecentPreview)
             .filter((item): item is RecentPreview => item !== null)
             .slice(0, MAX_RECENT_PREVIEWS)
         : EMPTY;
     }
-    return cacheValue;
+    return cache.value;
   } catch {
     return EMPTY;
   }
 }
 
-function getActiveSnapshot(): string | null {
+function getActiveSnapshot(scope: RecentScope): string | null {
+  const cache = activeCaches[scope];
   try {
-    const raw = window.localStorage.getItem(ACTIVE_KEY);
-    if (raw === activeCacheRaw) return activeCacheValue;
-    activeCacheRaw = raw;
-    activeCacheValue = raw && raw.length > 0 ? raw : null;
-    return activeCacheValue;
+    const raw = window.localStorage.getItem(SCOPE_KEYS[scope].active);
+    if (raw === cache.raw) return cache.value;
+    cache.raw = raw;
+    cache.value = raw && raw.length > 0 ? raw : null;
+    return cache.value;
   } catch {
     return null;
   }
@@ -187,48 +246,47 @@ function getServerActiveSnapshot(): string | null {
   return null;
 }
 
-export function useRecentPreviews(): {
+export function useRecentPreviews(scope: RecentScope): {
   items: RecentPreview[];
   activeId: string | null;
 } {
-  const items = useSyncExternalStore(
-    subscribeRecentPreviews,
-    getHistorySnapshot,
-    getServerHistorySnapshot,
+  const subscribe = useCallback(
+    (onChange: () => void) => subscribeRecentPreviews(scope, onChange),
+    [scope],
   );
-  const activeId = useSyncExternalStore(
-    subscribeRecentPreviews,
-    getActiveSnapshot,
-    getServerActiveSnapshot,
-  );
+  const getItems = useCallback(() => getHistorySnapshot(scope), [scope]);
+  const getActive = useCallback(() => getActiveSnapshot(scope), [scope]);
+  const items = useSyncExternalStore(subscribe, getItems, getServerHistorySnapshot);
+  const activeId = useSyncExternalStore(subscribe, getActive, getServerActiveSnapshot);
   return { items, activeId };
 }
 
 /** Fresh read for one-shot effects (e.g. restoring the active preview). */
-export function getRecentPreviewsSnapshot(): {
+export function getRecentPreviewsSnapshot(scope: RecentScope): {
   items: RecentPreview[];
   activeId: string | null;
 } {
-  return { items: getHistorySnapshot(), activeId: getActiveSnapshot() };
+  return { items: getHistorySnapshot(scope), activeId: getActiveSnapshot(scope) };
 }
 
 export function updateRecentPreviews(
+  scope: RecentScope,
   update: (prev: {
     items: RecentPreview[];
     activeId: string | null;
   }) => { items: RecentPreview[]; activeId: string | null },
 ): void {
-  const next = update(getRecentPreviewsSnapshot());
+  const next = update(getRecentPreviewsSnapshot(scope));
   const items = next.items.slice(0, MAX_RECENT_PREVIEWS);
   try {
-    window.localStorage.setItem(HISTORY_KEY, JSON.stringify(items));
+    window.localStorage.setItem(SCOPE_KEYS[scope].history, JSON.stringify(items));
     if (next.activeId) {
-      window.localStorage.setItem(ACTIVE_KEY, next.activeId);
+      window.localStorage.setItem(SCOPE_KEYS[scope].active, next.activeId);
     } else {
-      window.localStorage.removeItem(ACTIVE_KEY);
+      window.localStorage.removeItem(SCOPE_KEYS[scope].active);
     }
   } catch {
     // Storage unavailable: history simply won't persist across reloads.
   }
-  window.dispatchEvent(new Event(HISTORY_EVENT));
+  window.dispatchEvent(new Event(historyEvent(scope)));
 }

@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import ByokKey from "./ByokKey";
+import { clearStoredConsent } from "@/lib/consent";
 import { CURRENCIES, LANGUAGES, useLocale } from "@/lib/locale";
 import type { Currency, Language } from "@/lib/locale";
 
@@ -16,6 +18,34 @@ export default function PreferencesMenu() {
   const { lang, currency, setLanguage, setCurrency } = useLocale();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const [consentToast, setConsentToast] = useState(false);
+  const [consentClosing, setConsentClosing] = useState(false);
+  const consentTimerRef = useRef<number | undefined>(undefined);
+
+  const closeConsentToast = useCallback(() => {
+    setConsentClosing(true);
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    window.clearTimeout(consentTimerRef.current);
+    consentTimerRef.current = window.setTimeout(
+      () => setConsentToast(false),
+      reduced ? 0 : 300,
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!consentToast) return;
+    const t = window.setTimeout(closeConsentToast, 4200);
+    return () => window.clearTimeout(t);
+  }, [consentToast, closeConsentToast]);
+
+  useEffect(() => () => window.clearTimeout(consentTimerRef.current), []);
+
+  function handleResetConsent() {
+    clearStoredConsent();
+    setOpen(false);
+    setConsentClosing(false);
+    setConsentToast(true);
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -41,7 +71,7 @@ export default function PreferencesMenu() {
   }, [open]);
 
   const selectClass =
-    "min-w-24 rounded-lg border border-inputline bg-white px-2.5 py-2 font-bold text-ink";
+    "min-w-24 rounded-lg border border-inputline bg-white px-2.5 py-2 font-bold text-ink transition-colors duration-150 focus:border-[#6B5E3F]";
 
   return (
     <div className="relative">
@@ -125,8 +155,53 @@ export default function PreferencesMenu() {
           <div className="mt-4 border-t border-soft pt-3">
             <ByokKey />
           </div>
+          <div className="mt-4 border-t border-soft pt-3">
+            <button
+              type="button"
+              onClick={handleResetConsent}
+              className="text-xs font-medium text-[#6B655D] hover:text-[#1A1817] transition-colors"
+            >
+              Reset my consent choices
+            </button>
+          </div>
         </div>
       )}
+
+      {consentToast &&
+        createPortal(
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-20 left-4 right-4 z-[70] sm:left-auto sm:w-80"
+          >
+            <div
+              className={`flex items-center gap-3 rounded-xl border border-[#E5E0D8] bg-white p-4 shadow-lg transition-opacity duration-300 motion-reduce:transition-none ${consentClosing ? "opacity-0" : "opacity-100"}`}
+            >
+              <p className="flex-1 font-bold text-[#1A1817]">Consent choices reset.</p>
+              <button
+                type="button"
+                onClick={closeConsentToast}
+                aria-label="Dismiss"
+                className="shrink-0 rounded-md p-1 text-[#6B655D] transition-colors duration-150 hover:bg-[#F4F1EA] hover:text-[#1A1817]"
+              >
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 24 24"
+                  className="h-5 w-5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M18 6 6 18" />
+                  <path d="m6 6 12 12" />
+                </svg>
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

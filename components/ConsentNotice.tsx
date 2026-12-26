@@ -12,7 +12,7 @@ type ConsentNoticeProps = {
  * Once-only adult consent, as a modal shown only when a shopper first
  * starts a live try-on — it never pushes the studio down the page.
  * Agreeing stores a flag in localStorage ("faya.consent.v1"), so this
- * appears once per device, not on every try-on. Resettable in the footer.
+ * appears once per device, not on every try-on. Resettable in Preferences.
  * A native <dialog> gives focus trapping and Esc handling for free.
  */
 export default function ConsentNotice({ open, onAgree, onClose }: ConsentNoticeProps) {
@@ -42,7 +42,7 @@ export default function ConsentNotice({ open, onAgree, onClose }: ConsentNoticeP
         labelled <strong>“Generated with AI”</strong>.
       </p>
       <p className="mt-2 text-base text-muted">
-        We’ll remember this choice on this device. Reset it any time in the footer.
+        We’ll remember this choice on this device. Reset it any time in Preferences.
       </p>
       <div className="mt-5 flex flex-wrap gap-3">
         <button
